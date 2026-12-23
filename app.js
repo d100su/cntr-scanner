@@ -334,8 +334,7 @@
 
   const BUCKET_ORDER = ["1F", "2F", "W", "W(재)", "KK"];
 
-  function computeRemainStats() {
-    const statusRows = state.rows.filter((r) => Number(r[6]) === 1);
+  function computeRemainStatsForRows(statusRows, useManualToggle) {
     const map20 = new Map();
     const map40 = new Map();
     let totAll = 0;
@@ -347,7 +346,8 @@
       const g = target.get(bucket) || { remain: 0, total: 0 };
       g.total += 1;
       totAll += 1;
-      if (!isDone(r[0], r)) {
+      const done = useManualToggle ? isDone(r[0], r) : Number(r[8]) === 1;
+      if (!done) {
         g.remain += 1;
         totRemain += 1;
       }
@@ -375,6 +375,11 @@
     };
   }
 
+  function computeRemainStats() {
+    const statusRows = state.rows.filter((r) => Number(r[6]) === 1);
+    return computeRemainStatsForRows(statusRows, true);
+  }
+
   function renderWorkSummary() {
     if (!el.remainPill) return;
     const stats = computeRemainStats();
@@ -387,26 +392,102 @@
     el.remainPill.textContent = `${stats.totRemain} / ${stats.totAll}`;
   }
 
-  function openRemainModal() {
-    if (!el.remainModal || !el.remainModalBody) return;
-    const stats = computeRemainStats();
-    if (el.remainModalSub) {
-      const label = state.cfg.sheet1_label || "당일 현황";
-      el.remainModalSub.textContent = `${label} 시트 기준 · C열 색 반영 (0건 항목 숨김)`;
+  const remainState = {
+    days: null,
+    loading: false,
+    error: "",
+    activeIdx: 0,
+  };
+
+  async function fetchRemainDays() {
+    const scriptUrl = (state.cfg.apps_script_url || "").trim();
+    if (!scriptUrl) return;
+    remainState.loading = true;
+    remainState.error = "";
+    renderRemainModalContent();
+    try {
+      const sep = scriptUrl.includes("?") ? "&" : "?";
+      const res = await fetch(`${scriptUrl}${sep}mode=remain_days&days=4&_=${Date.now()}`, { cache: "no-store" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (!data || !data.ok || !Array.isArray(data.days)) {
+        throw new Error("Code.gs 업데이트 필요");
+      }
+      remainState.days = data.days;
+      if (remainState.activeIdx >= remainState.days.length) remainState.activeIdx = 0;
+    } catch (err) {
+      remainState.error = err && err.message ? err.message : "조회 실패";
+    } finally {
+      remainState.loading = false;
+      renderRemainModalContent();
     }
+  }
+
+  function getActiveRemainEntry() {
+    if (Array.isArray(remainState.days) && remainState.days.length > 0) {
+      const entry = remainState.days[remainState.activeIdx] || remainState.days[0];
+      const isTodayEntry = entry.offset_label === "D-day";
+      return {
+        label: `${entry.offset_label} (${entry.date_tag})`,
+        sheetName: entry.name || "현황",
+        isToday: isTodayEntry,
+        stats: computeRemainStatsForRows(Array.isArray(entry.rows) ? entry.rows : [], isTodayEntry),
+      };
+    }
+    return {
+      label: "D-day",
+      sheetName: state.cfg.sheet1_label || "당일 현황",
+      isToday: true,
+      stats: computeRemainStats(),
+    };
+  }
+
+  function renderRemainModalContent() {
+    if (!el.remainModalBody) return;
+    const tabsHtml = (() => {
+      if (Array.isArray(remainState.days) && remainState.days.length > 0) {
+        return `<div class="remain-tabs">` + remainState.days.map((d, i) => {
+          const st = computeRemainStatsForRows(Array.isArray(d.rows) ? d.rows : [], d.offset_label === "D-day");
+          const active = i === remainState.activeIdx ? " active" : "";
+          return `<button class="remain-tab${active}" type="button" data-remain-day="${i}">` +
+            `<span>${escapeHtml(d.offset_label)}</span>` +
+            `<span class="rt-date">${escapeHtml(d.date_tag)}</span>` +
+            `<span class="rt-cnt">${st.totRemain}건</span>` +
+          `</button>`;
+        }).join("") + `</div>`;
+      }
+      if (remainState.loading) {
+        return `<div class="remain-tabs"><button class="remain-tab active" type="button" disabled><span>D-day</span><span class="rt-cnt">현재</span></button><button class="remain-tab" type="button" disabled><span>D-1</span><span class="rt-cnt">…</span></button><button class="remain-tab" type="button" disabled><span>D-2</span><span class="rt-cnt">…</span></button><button class="remain-tab" type="button" disabled><span>D-3</span><span class="rt-cnt">…</span></button></div>`;
+      }
+      return "";
+    })();
+
+    const active = getActiveRemainEntry();
+    const stats = active.stats;
+    if (el.remainModalSub) {
+      el.remainModalSub.textContent = `${active.sheetName} 기준 · C열 색 반영 (0건 항목 숨김)`;
+    }
+    const errNote = remainState.error
+      ? `<div class="remain-empty" style="padding:8px 0;font-size:12px;">과거 3일치 조회 대기 (${escapeHtml(remainState.error)})</div>`
+      : "";
+
+    let bodyHtml = "";
     if (!stats.hasSheet1) {
       const reason = isWeekendKst()
         ? "(주말·공휴일은 풀리스트만 조회됩니다)"
         : "(오늘 현황 시트를 아직 못 찾았어요 — 파일명/공유/Code.gs 확인)";
-      el.remainModalBody.innerHTML = `<div class="remain-empty">오늘 당일 현황 시트가 없어요.<br>${reason}</div>`;
+      bodyHtml = `<div class="remain-empty">당일 현황 시트가 없어요.<br>${reason}</div>`;
     } else if (stats.totRemain === 0) {
-      el.remainModalBody.innerHTML =
-        `<div class="remain-total-box"><span class="remain-total-label">전체 남은 물량</span><span class="remain-total-val is-zero"><strong>0</strong> / ${stats.totAll}</span></div>` +
-        `<div class="remain-empty">오늘 현황 물량이 모두 완료됐어요! 🎉</div>`;
+      bodyHtml =
+        `<div class="remain-total-box"><span class="remain-total-label">${escapeHtml(active.label)} 남은 물량</span><span class="remain-total-val is-zero"><strong>0</strong> / ${stats.totAll}</span></div>` +
+        `<div class="remain-empty">모든 물량이 완료됐어요! 🎉</div>`;
     } else {
-      const totalHtml = `<div class="remain-total-box"><span class="remain-total-label">전체 남은 물량</span><span class="remain-total-val"><strong>${stats.totRemain}</strong> / ${stats.totAll}</span></div>`;
+      const totalHtml = `<div class="remain-total-box"><span class="remain-total-label">${escapeHtml(active.label)} 남은 물량</span><span class="remain-total-val"><strong>${stats.totRemain}</strong> / ${stats.totAll}</span></div>`;
       const rowHtml = (size, it) => {
         const displayName = size === "40'" ? `40' ${it.label}` : it.label;
+        if (!active.isToday) {
+          return `<div class="remain-row-btn" style="cursor:default;"><span class="remain-row-name">${escapeHtml(displayName)}</span><span class="remain-row-count"><strong>${it.remain}개</strong></span></div>`;
+        }
         const key = `${size}|${it.label}`;
         return `<button class="remain-row-btn" type="button" data-remain-filter="${escapeHtml(key)}"><span class="remain-row-name">${escapeHtml(displayName)}</span><span class="remain-row-count"><strong>${it.remain}개</strong></span></button>`;
       };
@@ -416,9 +497,16 @@
       const sec40 = stats.items40.length > 0
         ? `<div class="remain-section"><div class="remain-sec-title">40'</div>${stats.items40.map((it) => rowHtml("40'", it)).join("")}</div>`
         : "";
-      el.remainModalBody.innerHTML = totalHtml + sec20 + sec40;
+      bodyHtml = totalHtml + sec20 + sec40;
     }
+    el.remainModalBody.innerHTML = tabsHtml + bodyHtml + errNote;
+  }
+
+  function openRemainModal() {
+    if (!el.remainModal || !el.remainModalBody) return;
+    renderRemainModalContent();
     el.remainModal.classList.add("open");
+    fetchRemainDays();
   }
 
   function closeRemainModal() {
@@ -426,9 +514,10 @@
   }
 
   function buildRemainCopyText() {
-    const stats = computeRemainStats();
+    const active = getActiveRemainEntry();
+    const stats = active.stats;
     if (!stats.hasSheet1) return isWeekendKst() ? "당일 현황 시트 없음 (주말/공휴일)" : "당일 현황 시트 미확인";
-    const lines = [`[오늘 현황 남은 물량 ${stats.totRemain}/${stats.totAll}]`];
+    const lines = [`[${active.label} 남은 물량 ${stats.totRemain}/${stats.totAll}]`];
     stats.items20.forEach((it) => lines.push(`${it.label} - ${it.remain}개`));
     stats.items40.forEach((it) => lines.push(`40' ${it.label} - ${it.remain}개`));
     if (stats.totRemain === 0) lines.push("전량 완료!");
@@ -736,7 +825,7 @@
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "현황")}</strong> ${c.sheet1_rows}건 · ${escapeHtml(c.sheet1_updated_at)}</span>` +
       `<span class="meta-item"><strong>센터 피벗(新)</strong> ${c.sheet2_rows}건 · ${escapeHtml(c.sheet2_updated_at)}</span>` +
-      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v17</span>`;
+      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v18</span>`;
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = `오늘 ${today}`;
     const doneChip = el.filterChips.querySelector('[data-filter="done"]');
@@ -1651,6 +1740,15 @@
   }
   if (el.remainModalBody) {
     el.remainModalBody.addEventListener("click", (e) => {
+      const dayBtn = e.target.closest("[data-remain-day]");
+      if (dayBtn) {
+        const idx = Number(dayBtn.dataset.remainDay);
+        if (!Number.isNaN(idx)) {
+          remainState.activeIdx = idx;
+          renderRemainModalContent();
+        }
+        return;
+      }
       const btn = e.target.closest("[data-remain-filter]");
       if (!btn) return;
       const key = btn.dataset.remainFilter || "";
