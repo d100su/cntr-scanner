@@ -1,4 +1,4 @@
-const CACHE_NAME = "cntr-scanner-v15";
+const CACHE_NAME = "cntr-scanner-v16";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -30,14 +30,14 @@ self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
   if (url.includes("docs.google.com") || url.includes("googleusercontent.com") || url.includes("script.google.com") || url.includes("script.googleusercontent.com")) return;
   event.respondWith(
-    caches.match(event.request).then((cached) => {
-      return cached || fetch(event.request).then((res) => {
+    fetch(event.request)
+      .then((res) => {
         if (res && res.ok && url.startsWith(self.location.origin)) {
           const clone = res.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
         }
         return res;
-      }).catch(() => cached);
-    })
+      })
+      .catch(() => caches.match(event.request))
   );
 });

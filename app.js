@@ -462,9 +462,10 @@
 
   function toggleWorkStatus(cntr, rowSnapshot) {
     if (!cntr) return;
-    const row = rowSnapshot || findRowByCntr(cntr);
+    const statusRow = findStatusRowByCntr(cntr);
+    const row = statusRow || rowSnapshot || findRowByCntr(cntr);
     const nextDone = !isDone(cntr, row);
-    const sheetColored = row && Number(row[8]) === 1;
+    const sheetColored = Boolean(statusRow && Number(statusRow[8]) === 1);
     if (nextDone) {
       if (sheetColored) {
         delete state.workStatus[cntr];
@@ -690,7 +691,7 @@
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "현황")}</strong> ${c.sheet1_rows}건 · ${escapeHtml(c.sheet1_updated_at)}</span>` +
       `<span class="meta-item"><strong>센터 피벗(新)</strong> ${c.sheet2_rows}건 · ${escapeHtml(c.sheet2_updated_at)}</span>` +
-      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건</span>`;
+      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v16</span>`;
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = `오늘 ${today}`;
     const doneChip = el.filterChips.querySelector('[data-filter="done"]');
