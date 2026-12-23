@@ -52,7 +52,14 @@
     albumFileInput: document.getElementById("albumFileInput"),
     ocrDetected: document.getElementById("ocrDetected"),
     filterChips: document.getElementById("filterChips"),
-    workSummaryBar: document.getElementById("workSummaryBar"),
+    openRemainModalBtn: document.getElementById("openRemainModalBtn"),
+    remainPill: document.getElementById("remainPill"),
+    remainModal: document.getElementById("remainModal"),
+    remainModalSub: document.getElementById("remainModalSub"),
+    remainModalBody: document.getElementById("remainModalBody"),
+    closeRemainModalBtn: document.getElementById("closeRemainModalBtn"),
+    confirmRemainCloseBtn: document.getElementById("confirmRemainCloseBtn"),
+    copyRemainBtn: document.getElementById("copyRemainBtn"),
     resultCount: document.getElementById("resultCount"),
     resultList: document.getElementById("resultList"),
     scannerModal: document.getElementById("scannerModal"),
@@ -257,39 +264,120 @@
     return s;
   }
 
-  function renderWorkSummary() {
-    if (!el.workSummaryBar) return;
+  function is40ftRow(r) {
+    const line = String((r && r[1]) || "").toUpperCase();
+    return line.includes("40'") || /^\s*40\b/.test(line);
+  }
+
+  function normalizeRemainBucket(raw) {
+    const s = cleanWorkType(raw).replace(/\s+/g, "").toUpperCase();
+    if (!s) return "기타";
+    if (s.startsWith("F1") || s.startsWith("1F")) return "1F";
+    if (s.startsWith("F2") || s.startsWith("2F")) return "2F";
+    if (s.startsWith("W(재)")) return "W(재)";
+    if (s.startsWith("W")) return "W";
+    if (s.startsWith("KK")) return "KK";
+    return cleanWorkType(raw) || "기타";
+  }
+
+  const BUCKET_ORDER = ["1F", "2F", "W", "W(재)", "KK"];
+
+  function computeRemainStats() {
     const statusRows = state.rows.filter((r) => Number(r[6]) === 1);
-    if (statusRows.length === 0) {
-      el.workSummaryBar.className = "summary-bar";
-      el.workSummaryBar.innerHTML = "";
-      return;
-    }
-    const groups = new Map();
+    const map20 = new Map();
+    const map40 = new Map();
     let totAll = 0;
     let totRemain = 0;
     for (const r of statusRows) {
-      const wt = cleanWorkType(r[7]) || "미지정";
-      const g = groups.get(wt) || { total: 0, remain: 0 };
+      const size = is40ftRow(r) ? "40'" : "20'";
+      const bucket = normalizeRemainBucket(r[7]);
+      const target = size === "40'" ? map40 : map20;
+      const g = target.get(bucket) || { remain: 0, total: 0 };
       g.total += 1;
       totAll += 1;
       if (!isDone(r[0], r)) {
         g.remain += 1;
         totRemain += 1;
       }
-      groups.set(wt, g);
+      target.set(bucket, g);
     }
-    const sorted = Array.from(groups.entries()).sort((a, b) => b[1].remain - a[1].remain || b[1].total - a[1].total);
-    const allChip = `<button class="sum-chip${totRemain === 0 ? " is-zero" : ""}${state.filter === "todo" && !state.workTypeFilter ? " active" : ""}" type="button" data-sum-all="1">남음 <strong>${totRemain}</strong>/${totAll}</button>`;
-    const wtChips = sorted.map(([wt, g]) => {
-      const active = state.workTypeFilter === wt ? " active" : "";
-      const zero = g.remain === 0 ? " is-zero" : "";
-      return `<button class="sum-chip${zero}${active}" type="button" data-sum-wt="${escapeHtml(wt)}">${escapeHtml(wt)} <strong>${g.remain}</strong>/${g.total}</button>`;
-    }).join("");
-    el.workSummaryBar.className = "summary-bar show";
-    el.workSummaryBar.innerHTML =
-      `<div class="summary-title">오늘 현황 작업형태별 남은 물량 (C열 색 기준)</div>` +
-      allChip + wtChips;
+    const sortEntries = (m) => {
+      const out = [];
+      BUCKET_ORDER.forEach((b) => {
+        const g = m.get(b);
+        if (g && g.remain > 0) out.push({ label: b, remain: g.remain, total: g.total });
+      });
+      m.forEach((g, b) => {
+        if (!BUCKET_ORDER.includes(b) && g.remain > 0) {
+          out.push({ label: b, remain: g.remain, total: g.total });
+        }
+      });
+      return out;
+    };
+    return {
+      hasSheet1: statusRows.length > 0,
+      totRemain,
+      totAll,
+      items20: sortEntries(map20),
+      items40: sortEntries(map40),
+    };
+  }
+
+  function renderWorkSummary() {
+    if (!el.remainPill) return;
+    const stats = computeRemainStats();
+    if (!stats.hasSheet1) {
+      el.remainPill.className = "remain-pill is-empty";
+      el.remainPill.textContent = "당일 없음";
+      return;
+    }
+    el.remainPill.className = "remain-pill" + (stats.totRemain === 0 ? " is-zero" : "");
+    el.remainPill.textContent = `${stats.totRemain} / ${stats.totAll}`;
+  }
+
+  function openRemainModal() {
+    if (!el.remainModal || !el.remainModalBody) return;
+    const stats = computeRemainStats();
+    if (el.remainModalSub) {
+      const label = state.cfg.sheet1_label || "당일 현황";
+      el.remainModalSub.textContent = `${label} 시트 기준 · C열 색 반영 (0건 항목 숨김)`;
+    }
+    if (!stats.hasSheet1) {
+      el.remainModalBody.innerHTML = `<div class="remain-empty">오늘 당일 현황 시트가 없어요.<br>(주말·공휴일은 풀리스트만 조회됩니다)</div>`;
+    } else if (stats.totRemain === 0) {
+      el.remainModalBody.innerHTML =
+        `<div class="remain-total-box"><span class="remain-total-label">전체 남은 물량</span><span class="remain-total-val is-zero"><strong>0</strong> / ${stats.totAll}</span></div>` +
+        `<div class="remain-empty">오늘 현황 물량이 모두 완료됐어요! 🎉</div>`;
+    } else {
+      const totalHtml = `<div class="remain-total-box"><span class="remain-total-label">전체 남은 물량</span><span class="remain-total-val"><strong>${stats.totRemain}</strong> / ${stats.totAll}</span></div>`;
+      const rowHtml = (size, it) => {
+        const displayName = size === "40'" ? `40' ${it.label}` : it.label;
+        const key = `${size}|${it.label}`;
+        return `<button class="remain-row-btn" type="button" data-remain-filter="${escapeHtml(key)}"><span class="remain-row-name">${escapeHtml(displayName)}</span><span class="remain-row-count"><strong>${it.remain}</strong> / ${it.total}</span></button>`;
+      };
+      const sec20 = stats.items20.length > 0
+        ? `<div class="remain-section"><div class="remain-sec-title">20' 일반</div>${stats.items20.map((it) => rowHtml("20'", it)).join("")}</div>`
+        : "";
+      const sec40 = stats.items40.length > 0
+        ? `<div class="remain-section"><div class="remain-sec-title">40'</div>${stats.items40.map((it) => rowHtml("40'", it)).join("")}</div>`
+        : "";
+      el.remainModalBody.innerHTML = totalHtml + sec20 + sec40;
+    }
+    el.remainModal.classList.add("open");
+  }
+
+  function closeRemainModal() {
+    if (el.remainModal) el.remainModal.classList.remove("open");
+  }
+
+  function buildRemainCopyText() {
+    const stats = computeRemainStats();
+    if (!stats.hasSheet1) return "당일 현황 시트 없음 (주말/공휴일)";
+    const lines = [`[오늘 현황 남은 물량 ${stats.totRemain}/${stats.totAll}]`];
+    stats.items20.forEach((it) => lines.push(`${it.label} - ${it.remain}/${it.total}`));
+    stats.items40.forEach((it) => lines.push(`40' ${it.label} - ${it.remain}/${it.total}`));
+    if (stats.totRemain === 0) lines.push("전량 완료!");
+    return lines.join("\n");
   }
 
   function applyRemoteWorkStatus(remoteMap) {
@@ -686,8 +774,15 @@
       const [cntr, , shipDate, yard] = r;
       if (wtF) {
         if (Number(r[6]) !== 1) continue;
-        const rwt = cleanWorkType(r[7]) || "미지정";
-        if (rwt !== wtF) continue;
+        if (wtF.includes("|")) {
+          const [wantSize, wantBucket] = wtF.split("|");
+          const rowSize = is40ftRow(r) ? "40'" : "20'";
+          const rowBucket = normalizeRemainBucket(r[7]);
+          if (rowSize !== wantSize || rowBucket !== wantBucket) continue;
+        } else {
+          const rwt = cleanWorkType(r[7]) || "미지정";
+          if (rwt !== wtF) continue;
+        }
       }
       if (f === "today" && shipDate !== today) continue;
       if (f === "done" && !isDone(cntr, r)) continue;
@@ -1378,23 +1473,42 @@
     renderResults();
   });
 
-  if (el.workSummaryBar) {
-    el.workSummaryBar.addEventListener("click", (e) => {
-      const allBtn = e.target.closest("[data-sum-all]");
-      if (allBtn) {
-        state.workTypeFilter = "";
-        state.filter = state.filter === "todo" ? "all" : "todo";
-        el.filterChips.querySelectorAll(".chip").forEach((c) => c.classList.toggle("active", c.dataset.filter === state.filter));
-        renderWorkSummary();
-        renderResults();
-        return;
-      }
-      const wtBtn = e.target.closest("[data-sum-wt]");
-      if (!wtBtn) return;
-      const wt = wtBtn.dataset.sumWt || "";
-      state.workTypeFilter = state.workTypeFilter === wt ? "" : wt;
+  if (el.openRemainModalBtn) {
+    el.openRemainModalBtn.addEventListener("click", openRemainModal);
+  }
+  if (el.closeRemainModalBtn) {
+    el.closeRemainModalBtn.addEventListener("click", closeRemainModal);
+  }
+  if (el.confirmRemainCloseBtn) {
+    el.confirmRemainCloseBtn.addEventListener("click", closeRemainModal);
+  }
+  if (el.remainModal) {
+    el.remainModal.addEventListener("click", (e) => {
+      if (e.target === el.remainModal) closeRemainModal();
+    });
+  }
+  if (el.remainModalBody) {
+    el.remainModalBody.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-remain-filter]");
+      if (!btn) return;
+      const key = btn.dataset.remainFilter || "";
+      state.workTypeFilter = key;
+      state.filter = "todo";
+      el.filterChips.querySelectorAll(".chip").forEach((c) => c.classList.toggle("active", c.dataset.filter === "todo"));
+      closeRemainModal();
       renderWorkSummary();
       renderResults();
+    });
+  }
+  if (el.copyRemainBtn) {
+    el.copyRemainBtn.addEventListener("click", async () => {
+      const txt = buildRemainCopyText();
+      try {
+        await navigator.clipboard.writeText(txt);
+        showToast("남은 물량 복사했어요");
+      } catch (_) {
+        showToast("복사 실패");
+      }
     });
   }
 

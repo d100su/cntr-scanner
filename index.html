@@ -93,7 +93,12 @@
         <button class="chip" type="button" data-filter="북항">북항</button>
       </div>
 
-      <div class="summary-bar" id="workSummaryBar" aria-label="작업형태별 남은 물량"></div>
+      <div class="remain-trigger-row" id="remainTriggerRow">
+        <button class="btn remain-open-btn" id="openRemainModalBtn" type="button">
+          <span>📊 남은물량 확인</span>
+          <span class="remain-pill" id="remainPill">-</span>
+        </button>
+      </div>
     </section>
 
     <section class="card">
@@ -125,6 +130,24 @@
     <div class="scanner-controls live-controls">
       <button class="btn btn-amber" id="snapNowBtn" type="button">지금 바로 인식</button>
       <label class="btn" for="cameraFileInput" role="button">📷 기본 카메라</label>
+    </div>
+  </div>
+
+  <!-- Remaining Volume Modal -->
+  <div class="remain-modal" id="remainModal" aria-modal="true" role="dialog" aria-labelledby="remainModalTitle">
+    <div class="remain-sheet">
+      <div class="remain-head">
+        <div>
+          <h2 class="remain-title" id="remainModalTitle">📊 오늘 현황 남은 물량</h2>
+          <div class="remain-sub" id="remainModalSub">당일 현황 시트 기준 · C열 색 반영</div>
+        </div>
+        <button class="btn" id="closeRemainModalBtn" type="button">닫기</button>
+      </div>
+      <div class="remain-body" id="remainModalBody"></div>
+      <div class="remain-actions">
+        <button class="btn" id="copyRemainBtn" type="button">목록 복사</button>
+        <button class="btn btn-key" id="confirmRemainCloseBtn" type="button">확인</button>
+      </div>
     </div>
   </div>
 
