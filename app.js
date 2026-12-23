@@ -6,6 +6,8 @@
   const STORAGE_CFG = "cntr_pwa_cfg_v1";
   const STORAGE_CACHE = "cntr_pwa_rows_v1";
   const STORAGE_RECENT = "cntr_pwa_recent_v1";
+  const STORAGE_WORK = "cntr_pwa_work_status_v1";
+  const STORAGE_WORK_META = "cntr_pwa_work_meta_v1";
 
   const state = {
     cfg: {
@@ -20,6 +22,8 @@
     },
     rows: [],
     recent: [],
+    workStatus: {},
+    workMeta: {},
     filter: "all",
     query: "",
     busy: false,
@@ -147,6 +151,10 @@
       if (Array.isArray(rows)) state.rows = rows;
       const rec = JSON.parse(localStorage.getItem(STORAGE_RECENT) || "null");
       if (Array.isArray(rec)) state.recent = rec;
+      const ws = JSON.parse(localStorage.getItem(STORAGE_WORK) || "null");
+      if (ws && typeof ws === "object") state.workStatus = ws;
+      const wm = JSON.parse(localStorage.getItem(STORAGE_WORK_META) || "null");
+      if (wm && typeof wm === "object") state.workMeta = wm;
     } catch (_) {}
     if (el.scriptUrlInput) el.scriptUrlInput.value = state.cfg.apps_script_url || DEFAULT_APPS_SCRIPT_URL;
     el.sheet1Input.value = state.cfg.sheet1_url || DEFAULT_SHEET1_URL;
@@ -166,6 +174,31 @@
     try {
       localStorage.setItem(STORAGE_RECENT, JSON.stringify(state.recent));
     } catch (_) {}
+  }
+
+  function saveWork() {
+    try {
+      localStorage.setItem(STORAGE_WORK, JSON.stringify(state.workStatus));
+      localStorage.setItem(STORAGE_WORK_META, JSON.stringify(state.workMeta));
+    } catch (_) {}
+  }
+
+  function isDone(cntr) {
+    return state.workStatus[cntr] === "done";
+  }
+
+  function toggleWorkStatus(cntr, rowSnapshot) {
+    if (!cntr) return;
+    if (isDone(cntr)) {
+      state.workStatus[cntr] = "todo";
+    } else {
+      state.workStatus[cntr] = "done";
+      if (rowSnapshot) state.workMeta[cntr] = rowSnapshot;
+    }
+    saveWork();
+    renderMeta();
+    renderResults();
+    showToast(isDone(cntr) ? `${cntr} 완료 처리` : `${cntr} 미작업으로 변경`);
   }
 
   function clearRecent() {
@@ -354,16 +387,59 @@
   function renderMeta() {
     const c = state.cfg;
     const today = todayMD();
+    const doneCnt = Object.keys(state.workStatus).filter((k) => state.workStatus[k] === "done").length;
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "현황")}</strong> ${c.sheet1_rows}건 · ${escapeHtml(c.sheet1_updated_at)}</span>` +
       `<span class="meta-item"><strong>센터 피벗(新)</strong> ${c.sheet2_rows}건 · ${escapeHtml(c.sheet2_updated_at)}</span>` +
-      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)}</span>`;
+      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건</span>`;
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = `오늘 ${today}`;
+    const doneChip = el.filterChips.querySelector('[data-filter="done"]');
+    if (doneChip) doneChip.textContent = doneCnt > 0 ? `완료 ${doneCnt}` : "완료";
   }
 
   function parseQueries(raw) {
     return String(raw || "").trim().split(/[\s,;/]+/).map(normCntr).filter(Boolean);
+  }
+
+  function buildTableHtml(listRows, today, showDelete) {
+    const colgroup = showDelete
+      ? `<colgroup><col style="width:31%"><col style="width:12%"><col style="width:16%"><col style="width:14%"><col style="width:18%"><col style="width:9%"></colgroup>`
+      : `<colgroup><col style="width:33%"><col style="width:13%"><col style="width:18%"><col style="width:16%"><col style="width:20%"></colgroup>`;
+    const delHead = showDelete ? `<th></th>` : "";
+    const body = listRows.map((r) => {
+      const [cntr, line, shipDate, yard, source, rowNum] = r;
+      const isToday = shipDate === today;
+      const done = isDone(cntr);
+      const dateCls = isToday ? "date-tag is-today" : "date-tag";
+      const srcShort = `${source}${rowNum ? ` (${rowNum}행)` : ""}`;
+      const plain = `${cntr} | ${line || "(공란)"} | ${isToday ? "🟡 " : ""}${shipDate || "-"} | ${yard || "-"} | ${done ? "완" : "미작업"} | ${srcShort}`;
+      const delCell = showDelete
+        ? `<td><button class="row-del-btn" type="button" data-del="${escapeHtml(cntr)}" aria-label="${escapeHtml(cntr)} 삭제">×</button></td>`
+        : "";
+      return (
+        `<tr class="${done ? "is-done" : ""}">` +
+          `<td class="cell-cntr" data-copy="${escapeHtml(plain)}" data-cntr="${escapeHtml(cntr)}">` +
+            `<span class="cntr-code">${escapeHtml(cntr)}</span>` +
+            `<span class="src-sub">${escapeHtml(srcShort)}</span>` +
+          `</td>` +
+          `<td><span class="line-tag">${escapeHtml(line || "-")}</span></td>` +
+          `<td><span class="${dateCls}">${escapeHtml(shipDate || "-")}</span></td>` +
+          `<td><span class="yard-tag">${escapeHtml(yard || "-")}</span></td>` +
+          `<td><button class="work-btn ${done ? "done" : "todo"}" type="button" data-toggle-work="${escapeHtml(cntr)}">${done ? "완" : "미작업"}</button></td>` +
+          delCell +
+        `</tr>`
+      );
+    }).join("");
+    return (
+      `<div class="table-wrap">` +
+        `<table class="cntr-table">` +
+          colgroup +
+          `<thead><tr><th>CON.No</th><th>선사</th><th>선적일</th><th>반입지</th><th>작업</th>${delHead}</tr></thead>` +
+          `<tbody>${body}</tbody>` +
+        `</table>` +
+      `</div>`
+    );
   }
 
   function renderResults(saveMatch) {
@@ -379,41 +455,32 @@
         return;
       }
       const clearBtnHtml = `<button class="chip" type="button" id="clearRecentBtn" style="align-self:flex-end;margin-bottom:4px;">전체 지우기</button>`;
-      const rowsHtml = state.recent.map((r) => {
-        const [cntr, line, shipDate, yard, source, rowNum] = r;
-        const isToday = shipDate === today;
-        const dateCls = isToday ? "date-tag is-today" : "date-tag";
-        const plain = `${cntr} | ${line || "(공란)"} | ${isToday ? "🟡 " : ""}${shipDate || "-"} | ${yard || "-"} | ${source} (${rowNum}행)`;
-        return (
-          `<div class="recent-row">` +
-            `<button class="row-item" type="button" data-copy="${escapeHtml(plain)}">` +
-              `<div class="row-line">` +
-                `<span class="cntr-code">${escapeHtml(cntr)}</span>` +
-                `<span class="sep">|</span>` +
-                `<span class="line-tag">${escapeHtml(line || "(공란)")}</span>` +
-                `<span class="sep">|</span>` +
-                `<span class="${dateCls}">${isToday ? "● " : ""}${escapeHtml(shipDate || "-")}</span>` +
-                `<span class="sep">|</span>` +
-                `<span class="yard-tag">${escapeHtml(yard || "-")}</span>` +
-                `<span class="sep">|</span>` +
-                `<span class="src-tag">${escapeHtml(source)} (${rowNum}행)</span>` +
-              `</div>` +
-            `</button>` +
-            `<button class="row-del-btn" type="button" data-del="${escapeHtml(cntr)}" aria-label="${escapeHtml(cntr)} 삭제">×</button>` +
-          `</div>`
-        );
-      }).join("");
-      el.resultList.innerHTML = clearBtnHtml + rowsHtml;
+      el.resultList.innerHTML = clearBtnHtml + buildTableHtml(state.recent, today, true);
       const clr = document.getElementById("clearRecentBtn");
       if (clr) clr.addEventListener("click", clearRecent);
       return;
     }
 
+    let sourcePool = state.rows;
+    // On 'done' tab, also include saved completed items even if removed from latest sheet
+    if (f === "done") {
+      const seen = new Set(sourcePool.map((r) => r[0]));
+      const extras = [];
+      for (const k of Object.keys(state.workStatus)) {
+        if (state.workStatus[k] === "done" && !seen.has(k) && state.workMeta[k]) {
+          extras.push(state.workMeta[k]);
+        }
+      }
+      if (extras.length > 0) sourcePool = [...sourcePool, ...extras];
+    }
+
     const out = [];
-    for (let i = 0; i < state.rows.length; i++) {
-      const r = state.rows[i];
+    for (let i = 0; i < sourcePool.length; i++) {
+      const r = sourcePool[i];
       const [cntr, , shipDate, yard] = r;
       if (f === "today" && shipDate !== today) continue;
+      if (f === "done" && !isDone(cntr)) continue;
+      if (f === "todo" && isDone(cntr)) continue;
       if ((f === "광양" || f === "부산" || f === "북항") && yard !== f) continue;
       if (tokens.length > 0 && !tokens.some((t) => cntr.includes(t))) continue;
       out.push(r);
@@ -423,39 +490,22 @@
       saveRecent(out);
     }
 
-    const limit = state.query.trim() ? 150 : 60;
+    const limit = state.query.trim() ? 150 : 80;
     const shown = out.slice(0, limit);
     const suffix = out.length > shown.length ? ` (상위 ${shown.length}건)` : "";
     el.resultCount.innerHTML = `<strong>${out.length}</strong>건${suffix}`;
 
     if (out.length === 0) {
-      el.resultList.innerHTML = state.rows.length === 0
-        ? `<div class="empty">아직 시트 데이터가 없어요.<br>상단 <strong>새로고침</strong>을 눌러 불러와 주세요.</div>`
-        : `<div class="empty"><strong>${escapeHtml(state.query || "선택 조건")}</strong>에 맞는 컨테이너가 없어요.</div>`;
+      const emptyMsg = f === "done"
+        ? `아직 완료 처리된 컨테이너가 없어요.<br>검색 결과에서 <strong>미작업</strong>을 눌러 <strong>완</strong>으로 바꿔 보세요.`
+        : state.rows.length === 0
+          ? `아직 시트 데이터가 없어요.<br>상단 <strong>새로고침</strong>을 눌러 불러와 주세요.`
+          : `<strong>${escapeHtml(state.query || "선택 조건")}</strong>에 맞는 컨테이너가 없어요.`;
+      el.resultList.innerHTML = `<div class="empty">${emptyMsg}</div>`;
       return;
     }
 
-    el.resultList.innerHTML = shown.map((r) => {
-      const [cntr, line, shipDate, yard, source, rowNum] = r;
-      const isToday = shipDate === today;
-      const dateCls = isToday ? "date-tag is-today" : "date-tag";
-      const plain = `${cntr} | ${line || "(공란)"} | ${isToday ? "🟡 " : ""}${shipDate || "-"} | ${yard || "-"} | ${source} (${rowNum}행)`;
-      return (
-        `<button class="row-item" type="button" data-copy="${escapeHtml(plain)}" data-cntr="${escapeHtml(cntr)}">` +
-          `<div class="row-line">` +
-            `<span class="cntr-code">${escapeHtml(cntr)}</span>` +
-            `<span class="sep">|</span>` +
-            `<span class="line-tag">${escapeHtml(line || "(공란)")}</span>` +
-            `<span class="sep">|</span>` +
-            `<span class="${dateCls}">${isToday ? "● " : ""}${escapeHtml(shipDate || "-")}</span>` +
-            `<span class="sep">|</span>` +
-            `<span class="yard-tag">${escapeHtml(yard || "-")}</span>` +
-            `<span class="sep">|</span>` +
-            `<span class="src-tag">${escapeHtml(source)} (${rowNum}행)</span>` +
-          `</div>` +
-        `</button>`
-      );
-    }).join("");
+    el.resultList.innerHTML = buildTableHtml(shown, today, false);
   }
 
   async function fetchFromAppsScript(scriptUrl) {
@@ -481,23 +531,34 @@
       try {
         const data = await fetchFromAppsScript(scriptUrl);
         state.rows = Array.isArray(data.rows) ? data.rows : [];
-        const s1 = data.sheet1 || {};
+        const s1 = data.sheet1 || null;
         const s2 = data.sheet2 || {};
         const ts = data.updated_at || nowStamp();
-        state.cfg.sheet1_label = s1.name || "현황";
-        if (s1.url) {
-          state.cfg.sheet1_url = s1.url;
-          el.sheet1Input.value = s1.url;
+        if (s1 && s1.name) {
+          state.cfg.sheet1_label = s1.name;
+          if (s1.url) {
+            state.cfg.sheet1_url = s1.url;
+            el.sheet1Input.value = s1.url;
+          }
+          state.cfg.sheet1_rows = s1.count ?? 0;
+        } else {
+          // 주말·공휴일 등 당일 현황 시트 없음 → 풀리스트(센터 피벗(新))만 사용
+          state.cfg.sheet1_label = "당일 현황 없음";
+          state.cfg.sheet1_rows = 0;
         }
-        state.cfg.sheet1_rows = s1.count ?? 0;
         state.cfg.sheet1_updated_at = ts;
         state.cfg.sheet2_rows = s2.count ?? 0;
         state.cfg.sheet2_updated_at = ts;
         saveLocal();
         renderMeta();
         renderResults();
-        setBanner("ok", `자동 갱신 완료! ${state.cfg.sheet1_label} ${state.cfg.sheet1_rows}건 · 센터 피벗(新) ${state.cfg.sheet2_rows}건`);
-        showToast("최신 시트 자동 반영 완료");
+        if (s1 && s1.name) {
+          setBanner("ok", `자동 갱신 완료! ${state.cfg.sheet1_label} ${state.cfg.sheet1_rows}건 · 센터 피벗(新) ${state.cfg.sheet2_rows}건`);
+          showToast("최신 시트 자동 반영 완료");
+        } else {
+          setBanner("ok", `당일 현황 없음(주말/공휴일) · 센터 피벗(新) ${state.cfg.sheet2_rows}건만 갱신 완료`);
+          showToast("풀리스트만 갱신 완료");
+        }
         state.busy = false;
         el.refreshBtn.disabled = false;
         el.saveAndLoadBtn.disabled = false;
@@ -511,9 +572,9 @@
 
     const id1 = extractSheetId(state.cfg.sheet1_url);
     const id2 = extractSheetId(state.cfg.sheet2_url);
-    if (!id1 || !id2) {
+    if (!id2) {
       el.linksPanel.classList.add("open");
-      setBanner("err", "올바른 구글 스프레드시트 링크를 입력해 주세요.");
+      setBanner("err", "센터 피벗(新) 시트 링크를 확인해 주세요.");
       state.busy = false;
       el.refreshBtn.disabled = false;
       el.saveAndLoadBtn.disabled = false;
@@ -522,20 +583,36 @@
     }
 
     try {
-      const s1 = await fetchSheet1Xlsx(id1);
-      setBanner("info", `1/2 ${s1.label} (${s1.rows.length}건) 완료 · 2/2 센터 피벗(新) 불러오는 중...`);
+      let s1Rows = [];
+      let s1Label = "당일 현황 없음";
+      if (id1) {
+        try {
+          const s1 = await fetchSheet1Xlsx(id1);
+          s1Rows = s1.rows;
+          s1Label = s1.label;
+          setBanner("info", `1/2 ${s1Label} (${s1Rows.length}건) 완료 · 2/2 센터 피벗(新) 불러오는 중...`);
+        } catch (_) {
+          // 수동 백업 시 당일 현황이 없어도 풀리스트는 계속 갱신
+          setBanner("info", "당일 현황 생략 · 센터 피벗(新) 불러오는 중...");
+        }
+      } else {
+        setBanner("info", "센터 피벗(新) 불러오는 중...");
+      }
       const s2 = await fetchSheet2Pivot(id2);
       const ts = nowStamp();
-      state.rows = [...s1.rows, ...s2.rows];
-      state.cfg.sheet1_label = s1.label;
-      state.cfg.sheet1_rows = s1.rows.length;
+      state.rows = [...s1Rows, ...s2.rows];
+      state.cfg.sheet1_label = s1Label;
+      state.cfg.sheet1_rows = s1Rows.length;
       state.cfg.sheet1_updated_at = ts;
       state.cfg.sheet2_rows = s2.rows.length;
       state.cfg.sheet2_updated_at = ts;
       saveLocal();
       renderMeta();
       renderResults();
-      setBanner("ok", `새로고침 완료! ${s1.label} ${s1.rows.length}건 · 센터 피벗(新) ${s2.rows.length}건`);
+      const msg = s1Rows.length > 0
+        ? `새로고침 완료! ${s1Label} ${s1Rows.length}건 · 센터 피벗(新) ${s2.rows.length}건`
+        : `당일 현황 없음 · 센터 피벗(新) ${s2.rows.length}건만 갱신 완료`;
+      setBanner("ok", msg);
       showToast("시트 새로고침 완료");
     } catch (err) {
       setBanner("err", err.message || "시트를 불러오지 못했어요.");
@@ -909,6 +986,19 @@
   });
 
   el.resultList.addEventListener("click", async (e) => {
+    const workBtn = e.target.closest(".work-btn");
+    if (workBtn) {
+      e.stopPropagation();
+      const targetCntr = workBtn.dataset.toggleWork;
+      if (targetCntr) {
+        const snap = state.rows.find((r) => r[0] === targetCntr)
+          || state.recent.find((r) => r[0] === targetCntr)
+          || state.workMeta[targetCntr]
+          || null;
+        toggleWorkStatus(targetCntr, snap);
+      }
+      return;
+    }
     const delBtn = e.target.closest(".row-del-btn");
     if (delBtn) {
       e.stopPropagation();
@@ -919,14 +1009,14 @@
       }
       return;
     }
-    const btn = e.target.closest(".row-item");
-    if (!btn) return;
-    const cntr = btn.dataset.cntr;
+    const cell = e.target.closest(".cell-cntr");
+    if (!cell) return;
+    const cntr = cell.dataset.cntr;
     if (cntr) {
       const matched = state.rows.filter((r) => r[0] === cntr);
       if (matched.length > 0) saveRecent(matched);
     }
-    const text = btn.dataset.copy || "";
+    const text = cell.dataset.copy || "";
     try {
       await navigator.clipboard.writeText(text);
       showToast("한 줄 결과 복사했어요");
