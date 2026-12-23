@@ -423,6 +423,10 @@
     }
   }
 
+  function fmtSlashDate(dateTag) {
+    return String(dateTag || "").replace(/\./g, "/");
+  }
+
   function computeTotalRemainStats(days) {
     const map20 = new Map();
     const map40 = new Map();
@@ -434,8 +438,8 @@
       const rows = Array.isArray(d.rows) ? d.rows : [];
       const st = computeRemainStatsForRows(rows, isTodayEntry);
       perDay.push({
-        label: d.offset_label,
-        dateTag: d.date_tag,
+        label: isTodayEntry ? "오늘" : d.offset_label,
+        dateTag: fmtSlashDate(d.date_tag),
         remain: st.totRemain,
         total: st.totAll,
       });
@@ -488,8 +492,9 @@
       }
       const entry = remainState.days[remainState.activeIdx] || remainState.days[0];
       const isTodayEntry = entry.offset_label === "D-day";
+      const dSlash = fmtSlashDate(entry.date_tag);
       return {
-        label: `${entry.offset_label} (${entry.date_tag})`,
+        label: isTodayEntry ? `${dSlash} (오늘)` : `${dSlash}`,
         sheetName: entry.name || "현황",
         isToday: isTodayEntry,
         isTotal: false,
@@ -518,9 +523,10 @@
         const dayTabs = remainState.days.map((d, i) => {
           const st = computeRemainStatsForRows(Array.isArray(d.rows) ? d.rows : [], d.offset_label === "D-day");
           const active = i === remainState.activeIdx ? " active" : "";
+          const sub = d.offset_label === "D-day" ? "오늘" : d.offset_label;
           return `<button class="remain-tab${active}" type="button" data-remain-day="${i}">` +
-            `<span>${escapeHtml(d.offset_label)}</span>` +
-            `<span class="rt-date">${escapeHtml(d.date_tag)}</span>` +
+            `<span>${escapeHtml(fmtSlashDate(d.date_tag))}</span>` +
+            `<span class="rt-date">${escapeHtml(sub)}</span>` +
             `<span class="rt-cnt">${st.totRemain}건</span>` +
           `</button>`;
         }).join("");
@@ -543,7 +549,7 @@
 
     const perDayHtml = active.isTotal && Array.isArray(stats.perDay)
       ? `<div class="remain-day-summary">` + stats.perDay.map((pd) =>
-          `<span class="remain-day-chip${pd.remain === 0 ? " is-zero" : ""}">${escapeHtml(pd.label)}(${escapeHtml(pd.dateTag)}) <strong>${pd.remain}개</strong></span>`
+          `<span class="remain-day-chip${pd.remain === 0 ? " is-zero" : ""}">${escapeHtml(pd.dateTag)} <strong>${pd.remain}개</strong></span>`
         ).join("") + `</div>`
       : "";
 
@@ -596,7 +602,7 @@
     if (!stats.hasSheet1) return isWeekendKst() ? "당일 현황 시트 없음 (주말/공휴일)" : "당일 현황 시트 미확인";
     const lines = [`[${active.label} 남은 물량 ${stats.totRemain}/${stats.totAll}]`];
     if (active.isTotal && Array.isArray(stats.perDay)) {
-      lines.push(stats.perDay.map((pd) => `${pd.label}(${pd.dateTag}) ${pd.remain}개`).join(" / "));
+      lines.push(stats.perDay.map((pd) => `${pd.dateTag} ${pd.remain}개`).join(" / "));
       lines.push("---");
     }
     stats.items20.forEach((it) => lines.push(`${it.label} - ${it.remain}개`));
@@ -906,7 +912,7 @@
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "현황")}</strong> ${c.sheet1_rows}건 · ${escapeHtml(c.sheet1_updated_at)}</span>` +
       `<span class="meta-item"><strong>센터 피벗(新)</strong> ${c.sheet2_rows}건 · ${escapeHtml(c.sheet2_updated_at)}</span>` +
-      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v19</span>`;
+      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v20</span>`;
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = `오늘 ${today}`;
     const doneChip = el.filterChips.querySelector('[data-filter="done"]');
