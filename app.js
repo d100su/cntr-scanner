@@ -231,18 +231,90 @@
     return state.workStatus[cntr] === "done";
   }
 
+  function applyRemoteWorkStatus(remoteMap) {
+    if (!remoteMap || typeof remoteMap !== "object") return false;
+    const nextStatus = {};
+    const nextMeta = {};
+    Object.keys(remoteMap).forEach((cntr) => {
+      nextStatus[cntr] = "done";
+      const m = remoteMap[cntr];
+      if (Array.isArray(m)) nextMeta[cntr] = m;
+    });
+    const prevKey = JSON.stringify(state.workStatus);
+    const nextKey = JSON.stringify(nextStatus);
+    state.workStatus = nextStatus;
+    state.workMeta = nextMeta;
+    saveWork();
+    if (prevKey !== nextKey) {
+      renderMeta();
+      renderResults();
+      return true;
+    }
+    return false;
+  }
+
+  let workSyncBusy = false;
+  async function syncWorkStatusOnly() {
+    if (workSyncBusy || state.busy) return;
+    const scriptUrl = (state.cfg.apps_script_url || "").trim();
+    if (!scriptUrl) return;
+    workSyncBusy = true;
+    try {
+      const sep = scriptUrl.includes("?") ? "&" : "?";
+      const res = await fetch(`${scriptUrl}${sep}mode=work&_=${Date.now()}`, { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data && data.ok && data.work_status) {
+        applyRemoteWorkStatus(data.work_status);
+      }
+    } catch (_) {
+      // 구버전 Code.gs 또는 오프라인 시 조용히 패스
+    } finally {
+      workSyncBusy = false;
+    }
+  }
+
+  async function pushWorkStatusRemote(cntr, done, rowSnapshot) {
+    const scriptUrl = (state.cfg.apps_script_url || "").trim();
+    if (!scriptUrl) return;
+    try {
+      const sep = scriptUrl.includes("?") ? "&" : "?";
+      const q = new URLSearchParams({
+        mode: "set_work",
+        no: cntr,
+        done: done ? "1" : "0",
+        line: (rowSnapshot && rowSnapshot[1]) || "",
+        ship_date: (rowSnapshot && rowSnapshot[2]) || "",
+        yard: (rowSnapshot && rowSnapshot[3]) || "",
+        source: (rowSnapshot && rowSnapshot[4]) || "",
+        _: String(Date.now()),
+      });
+      const res = await fetch(`${scriptUrl}${sep}${q.toString()}`, { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data && data.ok && data.no) {
+        // 정상 동기화됨
+      }
+    } catch (_) {
+      showToast("공용 동기화 대기 (네트워크 확인)");
+    }
+  }
+
   function toggleWorkStatus(cntr, rowSnapshot) {
     if (!cntr) return;
-    if (isDone(cntr)) {
-      state.workStatus[cntr] = "todo";
-    } else {
+    const nextDone = !isDone(cntr);
+    if (nextDone) {
       state.workStatus[cntr] = "done";
       if (rowSnapshot) state.workMeta[cntr] = rowSnapshot;
+    } else {
+      delete state.workStatus[cntr];
+      delete state.workMeta[cntr];
     }
     saveWork();
     renderMeta();
     renderResults();
-    showToast(isDone(cntr) ? `${cntr} 완료 처리` : `${cntr} 미작업으로 변경`);
+    showToast(nextDone ? `${cntr} 완료 처리` : `${cntr} 미작업으로 변경`);
+    pushWorkStatusRemote(cntr, nextDone, rowSnapshot);
   }
 
   function clearRecent() {
@@ -594,6 +666,9 @@
         state.cfg.sheet1_updated_at = ts;
         state.cfg.sheet2_rows = s2.count ?? 0;
         state.cfg.sheet2_updated_at = ts;
+        if (data.work_status) {
+          applyRemoteWorkStatus(data.work_status);
+        }
         saveLocal();
         renderMeta();
         renderResults();
@@ -1121,11 +1196,19 @@
       refreshAll();
     }
   } else {
-    checkQuarterAutoRefresh();
+    const refreshed = checkQuarterAutoRefresh();
+    if (!refreshed) syncWorkStatusOnly();
   }
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) checkQuarterAutoRefresh();
+    if (!document.hidden) {
+      const refreshed = checkQuarterAutoRefresh();
+      if (!refreshed) syncWorkStatusOnly();
+    }
   });
+  // 앱 켜져 있는 동안 30초마다 작업 완료 상태 공용 동기화
+  setInterval(() => {
+    if (!document.hidden) syncWorkStatusOnly();
+  }, 30000);
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("./sw.js").catch(() => {});
   }
