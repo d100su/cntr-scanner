@@ -396,7 +396,7 @@
     days: null,
     loading: false,
     error: "",
-    activeIdx: 0,
+    activeIdx: -1, // -1 = 전체(4일 합계), 0..3 = D-day..D-3
   };
 
   async function fetchRemainDays() {
@@ -414,7 +414,7 @@
         throw new Error("Code.gs 업데이트 필요");
       }
       remainState.days = data.days;
-      if (remainState.activeIdx >= remainState.days.length) remainState.activeIdx = 0;
+      if (remainState.activeIdx >= remainState.days.length) remainState.activeIdx = -1;
     } catch (err) {
       remainState.error = err && err.message ? err.message : "조회 실패";
     } finally {
@@ -423,14 +423,76 @@
     }
   }
 
+  function computeTotalRemainStats(days) {
+    const map20 = new Map();
+    const map40 = new Map();
+    const perDay = [];
+    let totAll = 0;
+    let totRemain = 0;
+    days.forEach((d) => {
+      const isTodayEntry = d.offset_label === "D-day";
+      const rows = Array.isArray(d.rows) ? d.rows : [];
+      const st = computeRemainStatsForRows(rows, isTodayEntry);
+      perDay.push({
+        label: d.offset_label,
+        dateTag: d.date_tag,
+        remain: st.totRemain,
+        total: st.totAll,
+      });
+      totAll += st.totAll;
+      totRemain += st.totRemain;
+      for (const r of rows) {
+        const size = is40ftRow(r) ? "40'" : "20'";
+        const bucket = normalizeRemainBucket(r[7]);
+        const target = size === "40'" ? map40 : map20;
+        const g = target.get(bucket) || { remain: 0, total: 0 };
+        g.total += 1;
+        const done = isTodayEntry ? isDone(r[0], r) : Number(r[8]) === 1;
+        if (!done) g.remain += 1;
+        target.set(bucket, g);
+      }
+    });
+    const sortEntries = (m) => {
+      const out = [];
+      BUCKET_ORDER.forEach((b) => {
+        const g = m.get(b);
+        if (g && g.remain > 0) out.push({ label: b, remain: g.remain, total: g.total });
+      });
+      m.forEach((g, b) => {
+        if (!BUCKET_ORDER.includes(b) && g.remain > 0) {
+          out.push({ label: b, remain: g.remain, total: g.total });
+        }
+      });
+      return out;
+    };
+    return {
+      hasSheet1: totAll > 0,
+      totRemain,
+      totAll,
+      perDay,
+      items20: sortEntries(map20),
+      items40: sortEntries(map40),
+    };
+  }
+
   function getActiveRemainEntry() {
     if (Array.isArray(remainState.days) && remainState.days.length > 0) {
+      if (remainState.activeIdx === -1) {
+        return {
+          label: `전체 (${remainState.days.length}일 합계)`,
+          sheetName: remainState.days.map((d) => d.date_tag).join(" · "),
+          isToday: false,
+          isTotal: true,
+          stats: computeTotalRemainStats(remainState.days),
+        };
+      }
       const entry = remainState.days[remainState.activeIdx] || remainState.days[0];
       const isTodayEntry = entry.offset_label === "D-day";
       return {
         label: `${entry.offset_label} (${entry.date_tag})`,
         sheetName: entry.name || "현황",
         isToday: isTodayEntry,
+        isTotal: false,
         stats: computeRemainStatsForRows(Array.isArray(entry.rows) ? entry.rows : [], isTodayEntry),
       };
     }
@@ -438,6 +500,7 @@
       label: "D-day",
       sheetName: state.cfg.sheet1_label || "당일 현황",
       isToday: true,
+      isTotal: false,
       stats: computeRemainStats(),
     };
   }
@@ -446,7 +509,13 @@
     if (!el.remainModalBody) return;
     const tabsHtml = (() => {
       if (Array.isArray(remainState.days) && remainState.days.length > 0) {
-        return `<div class="remain-tabs">` + remainState.days.map((d, i) => {
+        const tot = computeTotalRemainStats(remainState.days);
+        const totTab = `<button class="remain-tab${remainState.activeIdx === -1 ? " active" : ""}" type="button" data-remain-day="-1">` +
+          `<span>전체</span>` +
+          `<span class="rt-date">${remainState.days.length}일</span>` +
+          `<span class="rt-cnt">${tot.totRemain}건</span>` +
+        `</button>`;
+        const dayTabs = remainState.days.map((d, i) => {
           const st = computeRemainStatsForRows(Array.isArray(d.rows) ? d.rows : [], d.offset_label === "D-day");
           const active = i === remainState.activeIdx ? " active" : "";
           return `<button class="remain-tab${active}" type="button" data-remain-day="${i}">` +
@@ -454,10 +523,11 @@
             `<span class="rt-date">${escapeHtml(d.date_tag)}</span>` +
             `<span class="rt-cnt">${st.totRemain}건</span>` +
           `</button>`;
-        }).join("") + `</div>`;
+        }).join("");
+        return `<div class="remain-tabs">${totTab}${dayTabs}</div>`;
       }
       if (remainState.loading) {
-        return `<div class="remain-tabs"><button class="remain-tab active" type="button" disabled><span>D-day</span><span class="rt-cnt">현재</span></button><button class="remain-tab" type="button" disabled><span>D-1</span><span class="rt-cnt">…</span></button><button class="remain-tab" type="button" disabled><span>D-2</span><span class="rt-cnt">…</span></button><button class="remain-tab" type="button" disabled><span>D-3</span><span class="rt-cnt">…</span></button></div>`;
+        return `<div class="remain-tabs"><button class="remain-tab" type="button" disabled><span>전체</span><span class="rt-cnt">…</span></button><button class="remain-tab active" type="button" disabled><span>D-day</span><span class="rt-cnt">현재</span></button><button class="remain-tab" type="button" disabled><span>D-1</span><span class="rt-cnt">…</span></button><button class="remain-tab" type="button" disabled><span>D-2</span><span class="rt-cnt">…</span></button><button class="remain-tab" type="button" disabled><span>D-3</span><span class="rt-cnt">…</span></button></div>`;
       }
       return "";
     })();
@@ -471,6 +541,12 @@
       ? `<div class="remain-empty" style="padding:8px 0;font-size:12px;">과거 3일치 조회 대기 (${escapeHtml(remainState.error)})</div>`
       : "";
 
+    const perDayHtml = active.isTotal && Array.isArray(stats.perDay)
+      ? `<div class="remain-day-summary">` + stats.perDay.map((pd) =>
+          `<span class="remain-day-chip${pd.remain === 0 ? " is-zero" : ""}">${escapeHtml(pd.label)}(${escapeHtml(pd.dateTag)}) <strong>${pd.remain}개</strong></span>`
+        ).join("") + `</div>`
+      : "";
+
     let bodyHtml = "";
     if (!stats.hasSheet1) {
       const reason = isWeekendKst()
@@ -480,6 +556,7 @@
     } else if (stats.totRemain === 0) {
       bodyHtml =
         `<div class="remain-total-box"><span class="remain-total-label">${escapeHtml(active.label)} 남은 물량</span><span class="remain-total-val is-zero"><strong>0</strong> / ${stats.totAll}</span></div>` +
+        perDayHtml +
         `<div class="remain-empty">모든 물량이 완료됐어요! 🎉</div>`;
     } else {
       const totalHtml = `<div class="remain-total-box"><span class="remain-total-label">${escapeHtml(active.label)} 남은 물량</span><span class="remain-total-val"><strong>${stats.totRemain}</strong> / ${stats.totAll}</span></div>`;
@@ -497,7 +574,7 @@
       const sec40 = stats.items40.length > 0
         ? `<div class="remain-section"><div class="remain-sec-title">40'</div>${stats.items40.map((it) => rowHtml("40'", it)).join("")}</div>`
         : "";
-      bodyHtml = totalHtml + sec20 + sec40;
+      bodyHtml = totalHtml + perDayHtml + sec20 + sec40;
     }
     el.remainModalBody.innerHTML = tabsHtml + bodyHtml + errNote;
   }
@@ -518,6 +595,10 @@
     const stats = active.stats;
     if (!stats.hasSheet1) return isWeekendKst() ? "당일 현황 시트 없음 (주말/공휴일)" : "당일 현황 시트 미확인";
     const lines = [`[${active.label} 남은 물량 ${stats.totRemain}/${stats.totAll}]`];
+    if (active.isTotal && Array.isArray(stats.perDay)) {
+      lines.push(stats.perDay.map((pd) => `${pd.label}(${pd.dateTag}) ${pd.remain}개`).join(" / "));
+      lines.push("---");
+    }
     stats.items20.forEach((it) => lines.push(`${it.label} - ${it.remain}개`));
     stats.items40.forEach((it) => lines.push(`40' ${it.label} - ${it.remain}개`));
     if (stats.totRemain === 0) lines.push("전량 완료!");
@@ -825,7 +906,7 @@
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "현황")}</strong> ${c.sheet1_rows}건 · ${escapeHtml(c.sheet1_updated_at)}</span>` +
       `<span class="meta-item"><strong>센터 피벗(新)</strong> ${c.sheet2_rows}건 · ${escapeHtml(c.sheet2_updated_at)}</span>` +
-      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v18</span>`;
+      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v19</span>`;
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = `오늘 ${today}`;
     const doneChip = el.filterChips.querySelector('[data-filter="done"]');

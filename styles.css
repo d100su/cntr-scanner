@@ -394,8 +394,24 @@ body {
 }
 .remain-tabs {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 5px;
+}
+.remain-day-summary {
+  display: flex;
+  flex-wrap: wrap;
   gap: 6px;
+}
+.remain-day-chip {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: var(--fill);
+  color: var(--text);
+}
+.remain-day-chip.is-zero {
+  opacity: 0.55;
 }
 .remain-tab {
   display: flex;
