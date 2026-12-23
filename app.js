@@ -1063,6 +1063,7 @@
   let autoScanBusy = false;
   let prevThumb = null;
   let livePassFlip = 0;
+  let lastLiveAiAt = 0;
 
   function stopAutoScan() {
     if (autoScanTimer) {
@@ -1145,8 +1146,32 @@
 
     autoScanBusy = true;
     try {
-      const worker = await ensureOcrWorker();
       const { set } = getKnownSetAndList();
+      const nowMs = Date.now();
+      // Prefer fast Gemini Flash AI OCR on live frames (2.2s cooldown so we don't spam quota)
+      if ((state.cfg.apps_script_url || "").trim() && nowMs - lastLiveAiAt >= 2200) {
+        lastLiveAiAt = nowMs;
+        el.scannerStatus.textContent = "✨ AI 자동 인식 중...";
+        const aiRes = await runGeminiOcr(el.liveVideo, "guide");
+        if (!state.stream) return;
+        if (aiRes && aiRes.ok && aiRes.cands && aiRes.cands.length > 0) {
+          if (aiRes.cands.some((x) => set.has(x)) || aiRes.cands.length > 0) {
+            if (el.guideFrame) el.guideFrame.classList.add("is-hit");
+            try { navigator.vibrate?.(60); } catch (_) {}
+            applyDetectedResult(aiRes);
+            return;
+          }
+        }
+        el.scannerStatus.textContent = "시트 번호 찾는 중... 조금 더 가까이 맞춰 주세요";
+        return;
+      }
+
+      if ((state.cfg.apps_script_url || "").trim()) {
+        // Waiting for short AI cooldown instead of stalling on heavy local OCR
+        return;
+      }
+
+      const worker = await ensureOcrWorker();
       const mode = livePassFlip % 2 === 0 ? "contrast" : "inv";
       livePassFlip += 1;
       el.scannerStatus.textContent = `자동 인식 중... (${mode === "contrast" ? "선명도" : "반전"})`;
@@ -1161,7 +1186,7 @@
         if (matched.some((x) => set.has(x))) {
           if (el.guideFrame) el.guideFrame.classList.add("is-hit");
           try { navigator.vibrate?.(60); } catch (_) {}
-          applyDetectedResult({ cands: matched, corrected, snippet });
+          applyDetectedResult({ cands: matched, corrected, snippet, engine: "tesseract" });
           return;
         }
       }
@@ -1367,14 +1392,15 @@
       ch = Math.floor(sh * 0.56);
     }
 
-    const maxSide = 1280;
+    const maxSide = cropMode === "guide" ? 768 : 880;
+    const quality = cropMode === "guide" ? 0.70 : 0.72;
     const scale = Math.min(1, maxSide / Math.max(cw, ch));
     const cv = document.createElement("canvas");
     cv.width = Math.max(320, Math.round(cw * scale));
     cv.height = Math.max(200, Math.round(ch * scale));
     const ctx = cv.getContext("2d");
     ctx.drawImage(source, sx, sy, cw, ch, 0, 0, cv.width, cv.height);
-    const dataUrl = cv.toDataURL("image/jpeg", 0.82);
+    const dataUrl = cv.toDataURL("image/jpeg", quality);
     const comma = dataUrl.indexOf(",");
     return comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
   }
