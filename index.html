@@ -73,6 +73,7 @@
         <button class="btn btn-key search-btn" id="searchBtn" type="button">검색</button>
       </div>
       <div class="scan-btn-row">
+        <button class="btn btn-key scan-btn" id="autoScanBtn" type="button">⚡ 자동 스캔</button>
         <label class="btn btn-amber scan-btn" for="cameraFileInput" role="button">📷 촬영</label>
         <label class="btn scan-btn" for="albumFileInput" role="button">🖼️ 앨범</label>
       </div>
@@ -102,19 +103,26 @@
     </section>
   </div>
 
-  <!-- OCR Processing Overlay -->
+  <!-- OCR Processing / Live Auto-Scan Overlay -->
   <div class="scanner-modal" id="scannerModal" aria-modal="true" role="dialog">
     <div class="scanner-top">
-      <span class="scanner-title">컨테이너 번호 인식</span>
+      <span class="scanner-title" id="scannerTitle">컨테이너 번호 인식</span>
       <button class="btn" id="closeCameraBtn" type="button">닫기</button>
     </div>
     <div class="scanner-stage preview-stage">
+      <video id="liveVideo" autoplay playsinline muted></video>
       <img id="previewImage" alt="선택한 컨테이너 사진">
+      <div class="guide-label" id="guideLabel">번호를 네모 틀 안에 맞춰 주세요</div>
+      <div class="guide-frame" id="guideFrame"></div>
     </div>
     <div class="scanner-status" id="scannerStatus">사진 분석 준비 중...</div>
-    <div class="scanner-controls">
+    <div class="scanner-controls photo-controls">
       <label class="btn" for="albumFileInput" role="button">🖼️ 앨범 다시 선택</label>
       <label class="btn btn-amber" for="cameraFileInput" role="button">📷 다시 촬영</label>
+    </div>
+    <div class="scanner-controls live-controls">
+      <button class="btn btn-amber" id="snapNowBtn" type="button">지금 바로 인식</button>
+      <label class="btn" for="cameraFileInput" role="button">📷 기본 카메라</label>
     </div>
   </div>
 

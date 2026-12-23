@@ -46,6 +46,7 @@
     searchInput: document.getElementById("searchInput"),
     clearBtn: document.getElementById("clearBtn"),
     searchBtn: document.getElementById("searchBtn"),
+    autoScanBtn: document.getElementById("autoScanBtn"),
     cameraFileInput: document.getElementById("cameraFileInput"),
     albumFileInput: document.getElementById("albumFileInput"),
     ocrDetected: document.getElementById("ocrDetected"),
@@ -53,8 +54,13 @@
     resultCount: document.getElementById("resultCount"),
     resultList: document.getElementById("resultList"),
     scannerModal: document.getElementById("scannerModal"),
+    scannerTitle: document.getElementById("scannerTitle"),
     closeCameraBtn: document.getElementById("closeCameraBtn"),
+    liveVideo: document.getElementById("liveVideo"),
     previewImage: document.getElementById("previewImage"),
+    guideFrame: document.getElementById("guideFrame"),
+    guideLabel: document.getElementById("guideLabel"),
+    snapNowBtn: document.getElementById("snapNowBtn"),
     scannerStatus: document.getElementById("scannerStatus"),
     workCanvas: document.getElementById("workCanvas"),
     toast: document.getElementById("toast"),
@@ -869,9 +875,179 @@
     return { matched: rawCands, corrected: false };
   }
 
+  let autoScanTimer = null;
+  let autoScanBusy = false;
+  let prevThumb = null;
+  let livePassFlip = 0;
+
+  function stopAutoScan() {
+    if (autoScanTimer) {
+      clearInterval(autoScanTimer);
+      autoScanTimer = null;
+    }
+    autoScanBusy = false;
+    prevThumb = null;
+    if (state.stream) {
+      state.stream.getTracks().forEach((t) => t.stop());
+      state.stream = null;
+    }
+    if (el.liveVideo) {
+      el.liveVideo.srcObject = null;
+    }
+    if (el.guideFrame) {
+      el.guideFrame.classList.remove("is-sharp", "is-hit");
+    }
+    el.scannerModal.classList.remove("is-live");
+  }
+
   function closeCamera() {
+    stopAutoScan();
     el.scannerModal.classList.remove("open");
     if (el.previewImage) el.previewImage.removeAttribute("src");
+  }
+
+  function measureFrameSharpnessAndMotion(video) {
+    const w = 160, h = 90;
+    const cv = el.workCanvas;
+    if (!cv) return { sharp: 0, motion: 999 };
+    cv.width = w;
+    cv.height = h;
+    const ctx = cv.getContext("2d", { willReadFrequently: true });
+    const vw = video.videoWidth || 0;
+    const vh = video.videoHeight || 0;
+    if (!vw || !vh) return { sharp: 0, motion: 999 };
+    ctx.drawImage(video, Math.floor(vw * 0.08), Math.floor(vh * 0.30), Math.floor(vw * 0.84), Math.floor(vh * 0.40), 0, 0, w, h);
+    const d = ctx.getImageData(0, 0, w, h).data;
+    const gray = new Uint8Array(w * h);
+    for (let i = 0, p = 0; i < d.length; i += 4, p++) {
+      gray[p] = (d[i] * 3 + d[i + 1] * 6 + d[i + 2]) / 10;
+    }
+    // Simple gradient sharpness
+    let gradSum = 0;
+    for (let y = 1; y < h - 1; y++) {
+      const row = y * w;
+      for (let x = 1; x < w - 1; x++) {
+        const dx = Math.abs(gray[row + x + 1] - gray[row + x - 1]);
+        const dy = Math.abs(gray[row + w + x] - gray[row - w + x]);
+        gradSum += dx + dy;
+      }
+    }
+    const sharp = gradSum / ((w - 2) * (h - 2));
+    // Frame-to-frame motion diff
+    let motion = 999;
+    if (prevThumb && prevThumb.length === gray.length) {
+      let diff = 0;
+      for (let i = 0; i < gray.length; i += 4) diff += Math.abs(gray[i] - prevThumb[i]);
+      motion = diff / (gray.length / 4);
+    }
+    prevThumb = gray;
+    return { sharp, motion };
+  }
+
+  async function runAutoScanTick() {
+    if (!state.stream || autoScanBusy || !el.liveVideo || el.liveVideo.readyState < 2) return;
+    const { sharp, motion } = measureFrameSharpnessAndMotion(el.liveVideo);
+    const isStable = motion < 14;
+    const isSharp = sharp >= 18;
+    if (el.guideFrame) {
+      el.guideFrame.classList.toggle("is-sharp", isStable && isSharp);
+    }
+    if (!isStable || !isSharp) {
+      el.scannerStatus.textContent = !isStable
+        ? "초점 맞추는 중... 잠깐 멈춰 주세요"
+        : "글자를 틀 안에 조금 더 가까이 맞춰 주세요";
+      return;
+    }
+
+    autoScanBusy = true;
+    try {
+      const worker = await ensureOcrWorker();
+      const { set } = getKnownSetAndList();
+      const mode = livePassFlip % 2 === 0 ? "contrast" : "inv";
+      livePassFlip += 1;
+      el.scannerStatus.textContent = `자동 인식 중... (${mode === "contrast" ? "선명도" : "반전"})`;
+      const cv = buildPreprocessedCanvas(el.liveVideo, mode, "guide");
+      if (!cv || !state.stream) return;
+      const { data } = await worker.recognize(cv);
+      if (!state.stream) return;
+      const { cands, compact, snippet } = extractContainerCandidates(data.text);
+      if (cands.length > 0 || compact.length >= 10) {
+        const { matched, corrected } = matchAgainstSheet(cands, compact);
+        // Auto-close immediately when a real sheet container number is matched!
+        if (matched.some((x) => set.has(x))) {
+          if (el.guideFrame) el.guideFrame.classList.add("is-hit");
+          try { navigator.vibrate?.(60); } catch (_) {}
+          applyDetectedResult({ cands: matched, corrected, snippet });
+          return;
+        }
+      }
+      el.scannerStatus.textContent = snippet
+        ? `시트 번호 찾는 중... (${snippet.slice(0, 18)})`
+        : "자동 스캔 중... 시트에 있는 번호를 찾고 있어요";
+    } catch (_) {
+      // keep scanning gently
+    } finally {
+      autoScanBusy = false;
+    }
+  }
+
+  async function startAutoScan() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showToast("이 브라우저는 자동 스캔을 지원하지 않아요");
+      return;
+    }
+    stopAutoScan();
+    el.scannerTitle.textContent = "⚡ 자동 스캔";
+    el.scannerModal.classList.add("open", "is-live");
+    el.scannerStatus.textContent = "카메라 여는 중...";
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { ideal: "environment" },
+          width: { ideal: 1920 },
+          height: { ideal: 1080 },
+        },
+        audio: false,
+      });
+      state.stream = stream;
+      el.liveVideo.srcObject = stream;
+      await el.liveVideo.play();
+      // Hint continuous autofocus if supported
+      try {
+        const track = stream.getVideoTracks()[0];
+        const caps = track.getCapabilities?.();
+        if (caps && Array.isArray(caps.focusMode) && caps.focusMode.includes("continuous")) {
+          await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] });
+        }
+      } catch (_) {}
+      el.scannerStatus.textContent = "번호를 틀에 대면 자동으로 인식해요";
+      // Warm up OCR worker in background
+      ensureOcrWorker().catch(() => {});
+      autoScanTimer = setInterval(runAutoScanTick, 480);
+    } catch (_) {
+      closeCamera();
+      showToast("카메라 권한을 허용해 주세요 (안 되면 📷 촬영 사용)");
+    }
+  }
+
+  async function snapNowAndOcr() {
+    if (!state.stream || !el.liveVideo || el.liveVideo.readyState < 2) return;
+    if (autoScanTimer) {
+      clearInterval(autoScanTimer);
+      autoScanTimer = null;
+    }
+    autoScanBusy = true;
+    try {
+      const res = await runMultiPassOcr(el.liveVideo, "guide");
+      applyDetectedResult(res);
+      if (res && res.cands && res.cands.length === 0 && state.stream) {
+        autoScanTimer = setInterval(runAutoScanTick, 480);
+      }
+    } catch (err) {
+      el.scannerStatus.textContent = err.message || "인식 실패";
+    } finally {
+      autoScanBusy = false;
+    }
   }
 
   function computeOtsuThreshold(gray) {
@@ -1151,11 +1327,15 @@
     }
   });
 
+  if (el.autoScanBtn) el.autoScanBtn.addEventListener("click", startAutoScan);
+  if (el.snapNowBtn) el.snapNowBtn.addEventListener("click", snapNowAndOcr);
   el.closeCameraBtn.addEventListener("click", closeCamera);
 
   async function handleImageFile(e) {
     const file = e.target.files?.[0];
     if (!file) return;
+    stopAutoScan();
+    if (el.scannerTitle) el.scannerTitle.textContent = "컨테이너 번호 인식";
     el.scannerModal.classList.add("open");
     el.scannerStatus.textContent = "사진 불러오는 중...";
     const objUrl = URL.createObjectURL(file);
@@ -1200,10 +1380,12 @@
     if (!refreshed) syncWorkStatusOnly();
   }
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) {
-      const refreshed = checkQuarterAutoRefresh();
-      if (!refreshed) syncWorkStatusOnly();
+    if (document.hidden) {
+      if (state.stream) closeCamera();
+      return;
     }
+    const refreshed = checkQuarterAutoRefresh();
+    if (!refreshed) syncWorkStatusOnly();
   });
   // 앱 켜져 있는 동안 30초마다 작업 완료 상태 공용 동기화
   setInterval(() => {
