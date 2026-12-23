@@ -26,6 +26,7 @@
     workStatus: {},
     workMeta: {},
     filter: "all",
+    workTypeFilter: "",
     query: "",
     busy: false,
     stream: null,
@@ -51,6 +52,7 @@
     albumFileInput: document.getElementById("albumFileInput"),
     ocrDetected: document.getElementById("ocrDetected"),
     filterChips: document.getElementById("filterChips"),
+    workSummaryBar: document.getElementById("workSummaryBar"),
     resultCount: document.getElementById("resultCount"),
     resultList: document.getElementById("resultList"),
     scannerModal: document.getElementById("scannerModal"),
@@ -233,8 +235,61 @@
     } catch (_) {}
   }
 
-  function isDone(cntr) {
-    return state.workStatus[cntr] === "done";
+  function findRowByCntr(cntr) {
+    for (let i = 0; i < state.rows.length; i++) {
+      if (state.rows[i][0] === cntr) return state.rows[i];
+    }
+    return null;
+  }
+
+  function isDone(cntr, rowSnapshot) {
+    const manual = state.workStatus[cntr];
+    if (manual === "done") return true;
+    if (manual === "todo") return false;
+    const row = rowSnapshot || findRowByCntr(cntr);
+    if (row && Number(row[8]) === 1) return true;
+    return false;
+  }
+
+  function cleanWorkType(raw) {
+    const s = raw ? String(raw).trim() : "";
+    if (!s || /^\d{2}\/\d{2} \d{2}:\d{2}$/.test(s)) return "";
+    return s;
+  }
+
+  function renderWorkSummary() {
+    if (!el.workSummaryBar) return;
+    const statusRows = state.rows.filter((r) => Number(r[6]) === 1);
+    if (statusRows.length === 0) {
+      el.workSummaryBar.className = "summary-bar";
+      el.workSummaryBar.innerHTML = "";
+      return;
+    }
+    const groups = new Map();
+    let totAll = 0;
+    let totRemain = 0;
+    for (const r of statusRows) {
+      const wt = cleanWorkType(r[7]) || "미지정";
+      const g = groups.get(wt) || { total: 0, remain: 0 };
+      g.total += 1;
+      totAll += 1;
+      if (!isDone(r[0], r)) {
+        g.remain += 1;
+        totRemain += 1;
+      }
+      groups.set(wt, g);
+    }
+    const sorted = Array.from(groups.entries()).sort((a, b) => b[1].remain - a[1].remain || b[1].total - a[1].total);
+    const allChip = `<button class="sum-chip${totRemain === 0 ? " is-zero" : ""}${state.filter === "todo" && !state.workTypeFilter ? " active" : ""}" type="button" data-sum-all="1">남음 <strong>${totRemain}</strong>/${totAll}</button>`;
+    const wtChips = sorted.map(([wt, g]) => {
+      const active = state.workTypeFilter === wt ? " active" : "";
+      const zero = g.remain === 0 ? " is-zero" : "";
+      return `<button class="sum-chip${zero}${active}" type="button" data-sum-wt="${escapeHtml(wt)}">${escapeHtml(wt)} <strong>${g.remain}</strong>/${g.total}</button>`;
+    }).join("");
+    el.workSummaryBar.className = "summary-bar show";
+    el.workSummaryBar.innerHTML =
+      `<div class="summary-title">오늘 현황 작업형태별 남은 물량 (C열 색 기준)</div>` +
+      allChip + wtChips;
   }
 
   function applyRemoteWorkStatus(remoteMap) {
@@ -309,19 +364,29 @@
 
   function toggleWorkStatus(cntr, rowSnapshot) {
     if (!cntr) return;
-    const nextDone = !isDone(cntr);
+    const row = rowSnapshot || findRowByCntr(cntr);
+    const nextDone = !isDone(cntr, row);
+    const sheetColored = row && Number(row[8]) === 1;
     if (nextDone) {
-      state.workStatus[cntr] = "done";
-      if (rowSnapshot) state.workMeta[cntr] = rowSnapshot;
+      if (sheetColored) {
+        delete state.workStatus[cntr];
+      } else {
+        state.workStatus[cntr] = "done";
+      }
+      if (row) state.workMeta[cntr] = row;
     } else {
-      delete state.workStatus[cntr];
+      if (sheetColored) {
+        state.workStatus[cntr] = "todo";
+      } else {
+        delete state.workStatus[cntr];
+      }
       delete state.workMeta[cntr];
     }
     saveWork();
     renderMeta();
     renderResults();
     showToast(nextDone ? `${cntr} 완료 처리` : `${cntr} 미작업으로 변경`);
-    pushWorkStatusRemote(cntr, nextDone, rowSnapshot);
+    pushWorkStatusRemote(cntr, nextDone, row);
   }
 
   function clearRecent() {
@@ -513,7 +578,17 @@
   function renderMeta() {
     const c = state.cfg;
     const today = todayMD();
-    const doneCnt = Object.keys(state.workStatus).filter((k) => state.workStatus[k] === "done").length;
+    const seen = new Set();
+    let doneCnt = 0;
+    for (let i = 0; i < state.rows.length; i++) {
+      const r = state.rows[i];
+      if (seen.has(r[0])) continue;
+      seen.add(r[0]);
+      if (isDone(r[0], r)) doneCnt++;
+    }
+    for (const k of Object.keys(state.workStatus)) {
+      if (state.workStatus[k] === "done" && !seen.has(k)) doneCnt++;
+    }
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "현황")}</strong> ${c.sheet1_rows}건 · ${escapeHtml(c.sheet1_updated_at)}</span>` +
       `<span class="meta-item"><strong>센터 피벗(新)</strong> ${c.sheet2_rows}건 · ${escapeHtml(c.sheet2_updated_at)}</span>` +
@@ -522,6 +597,7 @@
     if (todayChip) todayChip.textContent = `오늘 ${today}`;
     const doneChip = el.filterChips.querySelector('[data-filter="done"]');
     if (doneChip) doneChip.textContent = doneCnt > 0 ? `완료 ${doneCnt}` : "완료";
+    renderWorkSummary();
   }
 
   function parseQueries(raw) {
@@ -538,7 +614,7 @@
       const rawWt = r[7] ? String(r[7]).trim() : "";
       const workType = /^\d{2}\/\d{2} \d{2}:\d{2}$/.test(rawWt) ? "" : rawWt;
       const isToday = shipDate === today;
-      const done = isDone(cntr);
+      const done = isDone(cntr, r);
       const dateCls = isToday ? "date-tag is-today" : "date-tag";
       const srcShort = `${source}${rowNum ? ` (${rowNum}행)` : ""}`;
       const plain = `${cntr} | ${line || "(공란)"} | ${isToday ? "🟡 " : ""}${shipDate || "-"} | ${yard || "-"} | ${workType || "-"} | ${done ? "완" : "미작업"} | ${srcShort}`;
@@ -575,7 +651,8 @@
     const today = todayMD();
     const tokens = parseQueries(state.query);
     const f = state.filter;
-    const isIdle = tokens.length === 0 && f === "all";
+    const wtF = state.workTypeFilter;
+    const isIdle = tokens.length === 0 && f === "all" && !wtF;
 
     if (isIdle) {
       el.resultCount.innerHTML = `<strong>최근 검색</strong> ${state.recent.length}건`;
@@ -607,9 +684,14 @@
     for (let i = 0; i < sourcePool.length; i++) {
       const r = sourcePool[i];
       const [cntr, , shipDate, yard] = r;
+      if (wtF) {
+        if (Number(r[6]) !== 1) continue;
+        const rwt = cleanWorkType(r[7]) || "미지정";
+        if (rwt !== wtF) continue;
+      }
       if (f === "today" && shipDate !== today) continue;
-      if (f === "done" && !isDone(cntr)) continue;
-      if (f === "todo" && isDone(cntr)) continue;
+      if (f === "done" && !isDone(cntr, r)) continue;
+      if (f === "todo" && isDone(cntr, r)) continue;
       if ((f === "광양" || f === "부산" || f === "북항") && yard !== f) continue;
       if (tokens.length > 0 && !tokens.some((t) => cntr.includes(t))) continue;
       out.push(r);
@@ -1290,9 +1372,31 @@
     const btn = e.target.closest(".chip");
     if (!btn) return;
     state.filter = btn.dataset.filter || "all";
+    if (state.filter === "all") state.workTypeFilter = "";
     el.filterChips.querySelectorAll(".chip").forEach((c) => c.classList.toggle("active", c === btn));
+    renderWorkSummary();
     renderResults();
   });
+
+  if (el.workSummaryBar) {
+    el.workSummaryBar.addEventListener("click", (e) => {
+      const allBtn = e.target.closest("[data-sum-all]");
+      if (allBtn) {
+        state.workTypeFilter = "";
+        state.filter = state.filter === "todo" ? "all" : "todo";
+        el.filterChips.querySelectorAll(".chip").forEach((c) => c.classList.toggle("active", c.dataset.filter === state.filter));
+        renderWorkSummary();
+        renderResults();
+        return;
+      }
+      const wtBtn = e.target.closest("[data-sum-wt]");
+      if (!wtBtn) return;
+      const wt = wtBtn.dataset.sumWt || "";
+      state.workTypeFilter = state.workTypeFilter === wt ? "" : wt;
+      renderWorkSummary();
+      renderResults();
+    });
+  }
 
   el.resultList.addEventListener("click", async (e) => {
     const workBtn = e.target.closest(".work-btn");

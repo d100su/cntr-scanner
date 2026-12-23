@@ -267,6 +267,48 @@ body {
 .chip.done-chip.active { background: #16A34A; color: #FFFFFF; }
 .chip.todo-chip.active { background: #475569; color: #FFFFFF; }
 
+.summary-bar {
+  display: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 2px;
+}
+.summary-bar.show { display: flex; }
+.summary-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--quiet);
+  width: 100%;
+  margin-bottom: -2px;
+}
+.sum-chip {
+  appearance: none;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--text);
+  border-radius: 10px;
+  padding: 5px 9px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.sum-chip strong { color: #DC2626; font-weight: 800; }
+.sum-chip.is-zero {
+  background: #F0FDF4;
+  border-color: #BBF7D0;
+  color: #15803D;
+}
+.sum-chip.is-zero strong { color: #15803D; }
+.sum-chip.active {
+  background: var(--key);
+  border-color: var(--key);
+  color: var(--on-key);
+}
+.sum-chip.active strong { color: var(--on-key); }
+
 .result-head {
   display: flex;
   align-items: baseline;
