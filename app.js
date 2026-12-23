@@ -249,12 +249,22 @@
     return null;
   }
 
+  function findStatusRowByCntr(cntr) {
+    for (let i = 0; i < state.rows.length; i++) {
+      const r = state.rows[i];
+      if (Number(r[6]) === 1 && r[0] === cntr) return r;
+    }
+    return null;
+  }
+
   function isDone(cntr, rowSnapshot) {
     const manual = state.workStatus[cntr];
     if (manual === "done") return true;
     if (manual === "todo") return false;
-    const row = rowSnapshot || findRowByCntr(cntr);
-    if (row && Number(row[8]) === 1) return true;
+    // 오늘 현황 시트(C열 색)를 단일 기준으로 사용해 풀리스트 중복 줄에도 똑같이 반영
+    const statusRow = findStatusRowByCntr(cntr);
+    if (statusRow && Number(statusRow[8]) === 1) return true;
+    if (rowSnapshot && Number(rowSnapshot[6]) === 1 && Number(rowSnapshot[8]) === 1) return true;
     return false;
   }
 
