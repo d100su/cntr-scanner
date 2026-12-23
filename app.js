@@ -293,6 +293,7 @@
         ship_date: (rowSnapshot && rowSnapshot[2]) || "",
         yard: (rowSnapshot && rowSnapshot[3]) || "",
         source: (rowSnapshot && rowSnapshot[4]) || "",
+        work_type: (rowSnapshot && rowSnapshot[7] && !/^\d{2}\/\d{2} \d{2}:\d{2}$/.test(rowSnapshot[7])) ? rowSnapshot[7] : "",
         _: String(Date.now()),
       });
       const res = await fetch(`${scriptUrl}${sep}${q.toString()}`, { cache: "no-store" });
@@ -451,6 +452,7 @@
             if (h.includes("LINE") && colMap.line === undefined) colMap.line = idx;
             if (h.includes("선적일") && colMap.ship_date === undefined) colMap.ship_date = idx;
             if (h.includes("반입지") && colMap.yard === undefined) colMap.yard = idx;
+            if (h.includes("작업형태") && colMap.work_type === undefined) colMap.work_type = idx;
           });
           break;
         }
@@ -463,7 +465,8 @@
         const line = colMap.line !== undefined ? String(cellVal(r, colMap.line)).trim() : "";
         const sdate = colMap.ship_date !== undefined ? normDate(cellVal(r, colMap.ship_date)) : "";
         const yard = colMap.yard !== undefined ? mapYard(cellVal(r, colMap.yard)) : "";
-        parsed.push([key, line, sdate, yard, `${tagPrefix}/${sname}`, r + 1, 1]);
+        const workType = colMap.work_type !== undefined ? String(cellVal(r, colMap.work_type)).trim() : "";
+        parsed.push([key, line, sdate, yard, `${tagPrefix}/${sname}`, r + 1, 1, workType]);
       }
     }
     return { rows: parsed, label };
@@ -476,12 +479,12 @@
     const text = await res.text();
     const csvRows = parseCSV(text);
     const blocks = [
-      ["공장/B1", 20, 21, 24, 27],
-      ["LEP/B2", 35, 36, 39, 42],
-      ["B3", 49, 50, 53, 56],
+      ["공장/B1", 20, 21, 24, 27, 29],
+      ["LEP/B2", 35, 36, 39, 42, 44],
+      ["B3", 49, 50, 53, 56, 58],
     ];
     const parsed = [];
-    for (const [, cDate, cLine, cCntr, cYard] of blocks) {
+    for (const [, cDate, cLine, cCntr, cYard, cWorkType] of blocks) {
       let curDate = "";
       let curLine = "";
       for (let ri = 1; ri < csvRows.length; ri++) {
@@ -494,7 +497,8 @@
         const key = normCntr(row[cCntr]);
         if (!isValidCntr(key)) continue;
         const yard = mapYard(row[cYard] || "");
-        parsed.push([key, curLine, normDate(curDate), yard, "센터 피벗(新)", ri + 1, 2]);
+        const workType = (row[cWorkType] || "").trim();
+        parsed.push([key, curLine, normDate(curDate), yard, "센터 피벗(新)", ri + 1, 2, workType]);
       }
     }
     return { rows: parsed };
@@ -526,16 +530,18 @@
 
   function buildTableHtml(listRows, today, showDelete) {
     const colgroup = showDelete
-      ? `<colgroup><col style="width:31%"><col style="width:12%"><col style="width:16%"><col style="width:14%"><col style="width:18%"><col style="width:9%"></colgroup>`
-      : `<colgroup><col style="width:33%"><col style="width:13%"><col style="width:18%"><col style="width:16%"><col style="width:20%"></colgroup>`;
+      ? `<colgroup><col style="width:27%"><col style="width:10%"><col style="width:13%"><col style="width:11%"><col style="width:15%"><col style="width:16%"><col style="width:8%"></colgroup>`
+      : `<colgroup><col style="width:29%"><col style="width:11%"><col style="width:14%"><col style="width:12%"><col style="width:17%"><col style="width:17%"></colgroup>`;
     const delHead = showDelete ? `<th></th>` : "";
     const body = listRows.map((r) => {
       const [cntr, line, shipDate, yard, source, rowNum] = r;
+      const rawWt = r[7] ? String(r[7]).trim() : "";
+      const workType = /^\d{2}\/\d{2} \d{2}:\d{2}$/.test(rawWt) ? "" : rawWt;
       const isToday = shipDate === today;
       const done = isDone(cntr);
       const dateCls = isToday ? "date-tag is-today" : "date-tag";
       const srcShort = `${source}${rowNum ? ` (${rowNum}행)` : ""}`;
-      const plain = `${cntr} | ${line || "(공란)"} | ${isToday ? "🟡 " : ""}${shipDate || "-"} | ${yard || "-"} | ${done ? "완" : "미작업"} | ${srcShort}`;
+      const plain = `${cntr} | ${line || "(공란)"} | ${isToday ? "🟡 " : ""}${shipDate || "-"} | ${yard || "-"} | ${workType || "-"} | ${done ? "완" : "미작업"} | ${srcShort}`;
       const delCell = showDelete
         ? `<td><button class="row-del-btn" type="button" data-del="${escapeHtml(cntr)}" aria-label="${escapeHtml(cntr)} 삭제">×</button></td>`
         : "";
@@ -548,6 +554,7 @@
           `<td><span class="line-tag">${escapeHtml(line || "-")}</span></td>` +
           `<td><span class="${dateCls}">${escapeHtml(shipDate || "-")}</span></td>` +
           `<td><span class="yard-tag">${escapeHtml(yard || "-")}</span></td>` +
+          `<td><span class="wt-tag">${escapeHtml(workType || "-")}</span></td>` +
           `<td><button class="work-btn ${done ? "done" : "todo"}" type="button" data-toggle-work="${escapeHtml(cntr)}">${done ? "완" : "미작업"}</button></td>` +
           delCell +
         `</tr>`
@@ -555,9 +562,9 @@
     }).join("");
     return (
       `<div class="table-wrap">` +
-        `<table class="cntr-table">` +
+        `<table class="cntr-table${showDelete ? " has-del" : ""}">` +
           colgroup +
-          `<thead><tr><th>CON.No</th><th>선사</th><th>선적일</th><th>반입지</th><th>작업</th>${delHead}</tr></thead>` +
+          `<thead><tr><th>CON.No</th><th>선사</th><th>선적일</th><th>반입지</th><th>작업형태</th><th>작업</th>${delHead}</tr></thead>` +
           `<tbody>${body}</tbody>` +
         `</table>` +
       `</div>`
