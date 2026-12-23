@@ -8,6 +8,7 @@
   const STORAGE_RECENT = "cntr_pwa_recent_v1";
   const STORAGE_WORK = "cntr_pwa_work_status_v1";
   const STORAGE_WORK_META = "cntr_pwa_work_meta_v1";
+  const STORAGE_QUARTER = "cntr_pwa_last_quarter_v1";
 
   const state = {
     cfg: {
@@ -78,6 +79,49 @@
   function nowStamp() {
     const n = new Date();
     return `${String(n.getMonth() + 1).padStart(2, "0")}/${String(n.getDate()).padStart(2, "0")} ${String(n.getHours()).padStart(2, "0")}:${String(n.getMinutes()).padStart(2, "0")}`;
+  }
+
+  function currentQuarterInfo() {
+    try {
+      const fmt = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Seoul",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      });
+      const parts = fmt.formatToParts(new Date());
+      const get = (t) => parts.find((p) => p.type === t)?.value || "";
+      const ymd = `${get("year")}-${get("month")}-${get("day")}`;
+      const hh = Number(get("hour")) % 24;
+      const mm = Number(get("minute"));
+      const mins = hh * 60 + mm;
+      if (mins >= 480 && mins < 600) return { tag: `${ymd}_Q1`, label: "1쿼터" };   // 08:00 ~ 10:00
+      if (mins >= 630 && mins < 710) return { tag: `${ymd}_Q2`, label: "2쿼터" };   // 10:30 ~ 11:50
+      if (mins >= 775 && mins < 900) return { tag: `${ymd}_Q3`, label: "3쿼터" };   // 12:55 ~ 15:00
+      if (mins >= 930 && mins < 1010) return { tag: `${ymd}_Q4`, label: "4쿼터" };  // 15:30 ~ 16:50
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function checkQuarterAutoRefresh() {
+    if (state.busy) return false;
+    const q = currentQuarterInfo();
+    if (!q) return false;
+    let lastTag = "";
+    try {
+      lastTag = localStorage.getItem(STORAGE_QUARTER) || "";
+    } catch (_) {}
+    if (lastTag === q.tag) return false;
+    try {
+      localStorage.setItem(STORAGE_QUARTER, q.tag);
+    } catch (_) {}
+    refreshAll(q.label, q.tag);
+    return true;
   }
 
   let toastTimer = null;
@@ -518,16 +562,17 @@
     return data;
   }
 
-  async function refreshAll() {
+  async function refreshAll(quarterLabel, quarterTag) {
     if (state.busy) return;
     state.busy = true;
     el.refreshBtn.disabled = true;
     el.saveAndLoadBtn.disabled = true;
     el.refreshBtn.textContent = "불러오는 중...";
+    const qPrefix = quarterLabel ? `${quarterLabel} 첫 접속 자동 갱신` : "";
 
     const scriptUrl = (state.cfg.apps_script_url || "").trim();
     if (scriptUrl) {
-      setBanner("info", "구글 드라이브(Apps Script)에서 최신 시트를 자동으로 불러오는 중...");
+      setBanner("info", qPrefix ? `${qPrefix} 중...` : "구글 드라이브(Apps Script)에서 최신 시트를 자동으로 불러오는 중...");
       try {
         const data = await fetchFromAppsScript(scriptUrl);
         state.rows = Array.isArray(data.rows) ? data.rows : [];
@@ -553,11 +598,11 @@
         renderMeta();
         renderResults();
         if (s1 && s1.name) {
-          setBanner("ok", `자동 갱신 완료! ${state.cfg.sheet1_label} ${state.cfg.sheet1_rows}건 · 센터 피벗(新) ${state.cfg.sheet2_rows}건`);
-          showToast("최신 시트 자동 반영 완료");
+          setBanner("ok", `${qPrefix || "자동 갱신"} 완료! ${state.cfg.sheet1_label} ${state.cfg.sheet1_rows}건 · 센터 피벗(新) ${state.cfg.sheet2_rows}건`);
+          showToast(quarterLabel ? `${quarterLabel} 시트 자동 갱신 완료` : "최신 시트 자동 반영 완료");
         } else {
-          setBanner("ok", `당일 현황 없음(주말/공휴일) · 센터 피벗(新) ${state.cfg.sheet2_rows}건만 갱신 완료`);
-          showToast("풀리스트만 갱신 완료");
+          setBanner("ok", `${qPrefix ? qPrefix + " · " : ""}당일 현황 없음(주말/공휴일) · 센터 피벗(新) ${state.cfg.sheet2_rows}건만 갱신 완료`);
+          showToast(quarterLabel ? `${quarterLabel} 풀리스트 자동 갱신 완료` : "풀리스트만 갱신 완료");
         }
         state.busy = false;
         el.refreshBtn.disabled = false;
@@ -575,6 +620,9 @@
     if (!id2) {
       el.linksPanel.classList.add("open");
       setBanner("err", "센터 피벗(新) 시트 링크를 확인해 주세요.");
+      if (quarterTag) {
+        try { localStorage.removeItem(STORAGE_QUARTER); } catch (_) {}
+      }
       state.busy = false;
       el.refreshBtn.disabled = false;
       el.saveAndLoadBtn.disabled = false;
@@ -610,11 +658,14 @@
       renderMeta();
       renderResults();
       const msg = s1Rows.length > 0
-        ? `새로고침 완료! ${s1Label} ${s1Rows.length}건 · 센터 피벗(新) ${s2.rows.length}건`
-        : `당일 현황 없음 · 센터 피벗(新) ${s2.rows.length}건만 갱신 완료`;
+        ? `${qPrefix || "새로고침"} 완료! ${s1Label} ${s1Rows.length}건 · 센터 피벗(新) ${s2.rows.length}건`
+        : `${qPrefix ? qPrefix + " · " : ""}당일 현황 없음 · 센터 피벗(新) ${s2.rows.length}건만 갱신 완료`;
       setBanner("ok", msg);
-      showToast("시트 새로고침 완료");
+      showToast(quarterLabel ? `${quarterLabel} 시트 자동 갱신 완료` : "시트 새로고침 완료");
     } catch (err) {
+      if (quarterTag) {
+        try { localStorage.removeItem(STORAGE_QUARTER); } catch (_) {}
+      }
       setBanner("err", err.message || "시트를 불러오지 못했어요.");
     } finally {
       state.busy = false;
@@ -928,7 +979,7 @@
 
   // Event bindings
   el.toggleLinksBtn.addEventListener("click", () => el.linksPanel.classList.toggle("open"));
-  el.refreshBtn.addEventListener("click", refreshAll);
+  el.refreshBtn.addEventListener("click", () => refreshAll());
 
   el.saveLinksBtn.addEventListener("click", () => {
     if (saveLinksOnly()) {
@@ -1062,8 +1113,19 @@
   renderMeta();
   renderResults();
   if (state.rows.length === 0) {
-    refreshAll();
+    const q = currentQuarterInfo();
+    if (q) {
+      try { localStorage.setItem(STORAGE_QUARTER, q.tag); } catch (_) {}
+      refreshAll(q.label, q.tag);
+    } else {
+      refreshAll();
+    }
+  } else {
+    checkQuarterAutoRefresh();
   }
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) checkQuarterAutoRefresh();
+  });
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("./sw.js").catch(() => {});
   }
