@@ -9,6 +9,7 @@
   const STORAGE_WORK = "cntr_pwa_work_status_v1";
   const STORAGE_WORK_META = "cntr_pwa_work_meta_v1";
   const STORAGE_QUARTER = "cntr_pwa_last_quarter_v1";
+  const STORAGE_DAY = "cntr_pwa_last_day_v1";
 
   const state = {
     cfg: {
@@ -123,14 +124,55 @@
     }
   }
 
+  function todayYmdKst() {
+    try {
+      const fmt = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Seoul",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      });
+      return fmt.format(new Date());
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function isWeekendKst() {
+    try {
+      const wd = new Intl.DateTimeFormat("en-US", {
+        timeZone: "Asia/Seoul",
+        weekday: "short",
+      }).format(new Date());
+      return wd === "Sat" || wd === "Sun";
+    } catch (_) {
+      return false;
+    }
+  }
+
   function checkQuarterAutoRefresh() {
     if (state.busy) return false;
+    const ymd = todayYmdKst();
     const q = currentQuarterInfo();
-    if (!q) return false;
+    let lastDay = "";
     let lastTag = "";
     try {
+      lastDay = localStorage.getItem(STORAGE_DAY) || "";
       lastTag = localStorage.getItem(STORAGE_QUARTER) || "";
     } catch (_) {}
+
+    // 1) 당일 첫 접속 (오전 8시 이전 등 쿼터 외 시간 포함) → 무조건 1회 자동 갱신
+    if (ymd && lastDay !== ymd) {
+      try {
+        localStorage.setItem(STORAGE_DAY, ymd);
+        if (q) localStorage.setItem(STORAGE_QUARTER, q.tag);
+      } catch (_) {}
+      refreshAll(q ? q.label : "당일 첫 접속", q ? q.tag : `${ymd}_FIRST`);
+      return true;
+    }
+
+    // 2) 각 쿼터(Q1~Q4) 시작 후 첫 접속 → 1회 자동 갱신
+    if (!q) return false;
     if (lastTag === q.tag) return false;
     try {
       localStorage.setItem(STORAGE_QUARTER, q.tag);
@@ -353,7 +395,10 @@
       el.remainModalSub.textContent = `${label} 시트 기준 · C열 색 반영 (0건 항목 숨김)`;
     }
     if (!stats.hasSheet1) {
-      el.remainModalBody.innerHTML = `<div class="remain-empty">오늘 당일 현황 시트가 없어요.<br>(주말·공휴일은 풀리스트만 조회됩니다)</div>`;
+      const reason = isWeekendKst()
+        ? "(주말·공휴일은 풀리스트만 조회됩니다)"
+        : "(오늘 현황 시트를 아직 못 찾았어요 — 파일명/공유/Code.gs 확인)";
+      el.remainModalBody.innerHTML = `<div class="remain-empty">오늘 당일 현황 시트가 없어요.<br>${reason}</div>`;
     } else if (stats.totRemain === 0) {
       el.remainModalBody.innerHTML =
         `<div class="remain-total-box"><span class="remain-total-label">전체 남은 물량</span><span class="remain-total-val is-zero"><strong>0</strong> / ${stats.totAll}</span></div>` +
@@ -382,7 +427,7 @@
 
   function buildRemainCopyText() {
     const stats = computeRemainStats();
-    if (!stats.hasSheet1) return "당일 현황 시트 없음 (주말/공휴일)";
+    if (!stats.hasSheet1) return isWeekendKst() ? "당일 현황 시트 없음 (주말/공휴일)" : "당일 현황 시트 미확인";
     const lines = [`[오늘 현황 남은 물량 ${stats.totRemain}/${stats.totAll}]`];
     stats.items20.forEach((it) => lines.push(`${it.label} - ${it.remain}개`));
     stats.items40.forEach((it) => lines.push(`40' ${it.label} - ${it.remain}개`));
@@ -691,7 +736,7 @@
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "현황")}</strong> ${c.sheet1_rows}건 · ${escapeHtml(c.sheet1_updated_at)}</span>` +
       `<span class="meta-item"><strong>센터 피벗(新)</strong> ${c.sheet2_rows}건 · ${escapeHtml(c.sheet2_updated_at)}</span>` +
-      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v16</span>`;
+      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v17</span>`;
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = `오늘 ${today}`;
     const doneChip = el.filterChips.querySelector('[data-filter="done"]');
@@ -877,7 +922,8 @@
           setBanner("ok", `${qPrefix || "자동 갱신"} 완료! ${state.cfg.sheet1_label} ${state.cfg.sheet1_rows}건 · 센터 피벗(新) ${state.cfg.sheet2_rows}건`);
           showToast(quarterLabel ? `${quarterLabel} 시트 자동 갱신 완료` : "최신 시트 자동 반영 완료");
         } else {
-          setBanner("ok", `${qPrefix ? qPrefix + " · " : ""}당일 현황 없음(주말/공휴일) · 센터 피벗(新) ${state.cfg.sheet2_rows}건만 갱신 완료`);
+          const emptyMsg = isWeekendKst() ? "당일 현황 없음(주말/공휴일)" : "당일 현황 시트 미확인";
+          setBanner("ok", `${qPrefix ? qPrefix + " · " : ""}${emptyMsg} · 센터 피벗(新) ${state.cfg.sheet2_rows}건만 갱신 완료`);
           showToast(quarterLabel ? `${quarterLabel} 풀리스트 자동 갱신 완료` : "풀리스트만 갱신 완료");
         }
         state.busy = false;
@@ -1709,7 +1755,9 @@
   renderMeta();
   renderResults();
   if (state.rows.length === 0) {
+    const ymd = todayYmdKst();
     const q = currentQuarterInfo();
+    if (ymd) { try { localStorage.setItem(STORAGE_DAY, ymd); } catch (_) {} }
     if (q) {
       try { localStorage.setItem(STORAGE_QUARTER, q.tag); } catch (_) {}
       refreshAll(q.label, q.tag);
