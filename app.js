@@ -1,0 +1,980 @@
+(function () {
+  const DEFAULT_APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbwGUS9km5agKuxf7wqOaDF8wL9hhoo7ppRb852fvsqTp6zwCSR5VmfmsgAxY3Pqul8/exec";
+  const DEFAULT_SHEET1_URL = "https://docs.google.com/spreadsheets/d/1HZSMrea5HEB8EWUNomgNykyTewDEV-LaTSm7nfvJ82M/edit";
+  const DEFAULT_SHEET2_URL = "https://docs.google.com/spreadsheets/d/1X6apFsFeBQ2vKLSIKOLriN28QsXNbS7EqepaP27JKcw/edit";
+
+  const STORAGE_CFG = "cntr_pwa_cfg_v1";
+  const STORAGE_CACHE = "cntr_pwa_rows_v1";
+  const STORAGE_RECENT = "cntr_pwa_recent_v1";
+
+  const state = {
+    cfg: {
+      apps_script_url: DEFAULT_APPS_SCRIPT_URL,
+      sheet1_url: DEFAULT_SHEET1_URL,
+      sheet2_url: DEFAULT_SHEET2_URL,
+      sheet1_label: "현황",
+      sheet1_updated_at: "-",
+      sheet2_updated_at: "-",
+      sheet1_rows: 0,
+      sheet2_rows: 0,
+    },
+    rows: [],
+    recent: [],
+    filter: "all",
+    query: "",
+    busy: false,
+    stream: null,
+    ocrWorker: null,
+  };
+
+  const el = {
+    metaRow: document.getElementById("metaRow"),
+    statusBanner: document.getElementById("statusBanner"),
+    linksPanel: document.getElementById("linksPanel"),
+    toggleLinksBtn: document.getElementById("toggleLinksBtn"),
+    refreshBtn: document.getElementById("refreshBtn"),
+    sheet1Input: document.getElementById("sheet1Input"),
+    sheet2Input: document.getElementById("sheet2Input"),
+    scriptUrlInput: document.getElementById("scriptUrlInput"),
+    saveLinksBtn: document.getElementById("saveLinksBtn"),
+    saveAndLoadBtn: document.getElementById("saveAndLoadBtn"),
+    searchInput: document.getElementById("searchInput"),
+    clearBtn: document.getElementById("clearBtn"),
+    searchBtn: document.getElementById("searchBtn"),
+    cameraFileInput: document.getElementById("cameraFileInput"),
+    albumFileInput: document.getElementById("albumFileInput"),
+    ocrDetected: document.getElementById("ocrDetected"),
+    filterChips: document.getElementById("filterChips"),
+    resultCount: document.getElementById("resultCount"),
+    resultList: document.getElementById("resultList"),
+    scannerModal: document.getElementById("scannerModal"),
+    closeCameraBtn: document.getElementById("closeCameraBtn"),
+    previewImage: document.getElementById("previewImage"),
+    scannerStatus: document.getElementById("scannerStatus"),
+    workCanvas: document.getElementById("workCanvas"),
+    toast: document.getElementById("toast"),
+  };
+
+  function todayMD() {
+    try {
+      const fmt = new Intl.DateTimeFormat("ko-KR", {
+        timeZone: "Asia/Seoul",
+        month: "2-digit",
+        day: "2-digit",
+      });
+      const parts = fmt.formatToParts(new Date());
+      const m = parts.find((p) => p.type === "month")?.value || "";
+      const d = parts.find((p) => p.type === "day")?.value || "";
+      if (m && d) return `${m}/${d}`;
+    } catch (_) {}
+    const n = new Date();
+    return `${String(n.getMonth() + 1).padStart(2, "0")}/${String(n.getDate()).padStart(2, "0")}`;
+  }
+
+  function nowStamp() {
+    const n = new Date();
+    return `${String(n.getMonth() + 1).padStart(2, "0")}/${String(n.getDate()).padStart(2, "0")} ${String(n.getHours()).padStart(2, "0")}:${String(n.getMinutes()).padStart(2, "0")}`;
+  }
+
+  let toastTimer = null;
+  function showToast(msg) {
+    el.toast.textContent = msg;
+    el.toast.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.toast.classList.remove("show"), 1600);
+  }
+
+  function setBanner(kind, text) {
+    if (!text) {
+      el.statusBanner.className = "status-banner";
+      el.statusBanner.textContent = "";
+      return;
+    }
+    el.statusBanner.className = `status-banner show ${kind}`;
+    el.statusBanner.textContent = text;
+  }
+
+  function extractSheetId(raw) {
+    const s = String(raw || "").trim();
+    const m = s.match(/\/spreadsheets\/d\/([a-zA-Z0-9_-]{20,})/);
+    if (m) return m[1];
+    if (/^[a-zA-Z0-9_-]{20,}$/.test(s)) return s;
+    return "";
+  }
+
+  function normCntr(v) {
+    return String(v || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  }
+
+  function isValidCntr(key) {
+    return key.length >= 8 && key.length <= 16 && /[A-Z]/.test(key) && /\d/.test(key);
+  }
+
+  function mapYard(y) {
+    const s = String(y || "").trim();
+    if (s === "신") return "부산";
+    if (s === "북") return "북항";
+    if (s === "DT" || s === "KI") return "광양";
+    return s;
+  }
+
+  function normDate(v) {
+    if (v === null || v === undefined) return "";
+    if (v instanceof Date && !isNaN(v.getTime())) {
+      return `${String(v.getMonth() + 1).padStart(2, "0")}/${String(v.getDate()).padStart(2, "0")}`;
+    }
+    const s = String(v).trim();
+    let m = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
+    if (m) return `${String(Number(m[2])).padStart(2, "0")}/${String(Number(m[3])).padStart(2, "0")}`;
+    m = s.match(/^(\d{1,2})[-/.](\d{1,2})$/);
+    if (m) return `${String(Number(m[1])).padStart(2, "0")}/${String(Number(m[2])).padStart(2, "0")}`;
+    return s;
+  }
+
+  function escapeHtml(s) {
+    return String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function loadLocal() {
+    try {
+      const cfg = JSON.parse(localStorage.getItem(STORAGE_CFG) || "null");
+      if (cfg) state.cfg = { ...state.cfg, ...cfg };
+      const rows = JSON.parse(localStorage.getItem(STORAGE_CACHE) || "null");
+      if (Array.isArray(rows)) state.rows = rows;
+      const rec = JSON.parse(localStorage.getItem(STORAGE_RECENT) || "null");
+      if (Array.isArray(rec)) state.recent = rec;
+    } catch (_) {}
+    if (el.scriptUrlInput) el.scriptUrlInput.value = state.cfg.apps_script_url || DEFAULT_APPS_SCRIPT_URL;
+    el.sheet1Input.value = state.cfg.sheet1_url || DEFAULT_SHEET1_URL;
+    el.sheet2Input.value = state.cfg.sheet2_url || DEFAULT_SHEET2_URL;
+  }
+
+  function saveRecent(rowsMatched) {
+    if (!rowsMatched || rowsMatched.length === 0) return;
+    const today = todayMD();
+    // Save top matched rows (up to 5 per search/scan), dedup by cntr
+    const picks = rowsMatched.slice(0, 5);
+    const seen = new Set(picks.map((r) => r[0]));
+    const next = picks.map((r) => [...r, nowStamp(), r[2] === today]).concat(
+      state.recent.filter((it) => !seen.has(it[0]))
+    ).slice(0, 20);
+    state.recent = next;
+    try {
+      localStorage.setItem(STORAGE_RECENT, JSON.stringify(state.recent));
+    } catch (_) {}
+  }
+
+  function clearRecent() {
+    state.recent = [];
+    try {
+      localStorage.removeItem(STORAGE_RECENT);
+    } catch (_) {}
+    renderResults();
+  }
+
+  function removeRecentItem(cntr) {
+    state.recent = state.recent.filter((it) => it[0] !== cntr);
+    try {
+      localStorage.setItem(STORAGE_RECENT, JSON.stringify(state.recent));
+    } catch (_) {}
+    renderResults();
+  }
+
+  function saveLocal() {
+    try {
+      localStorage.setItem(STORAGE_CFG, JSON.stringify(state.cfg));
+      localStorage.setItem(STORAGE_CACHE, JSON.stringify(state.rows));
+    } catch (_) {}
+  }
+
+  function parseCSV(text) {
+    const rows = [];
+    let cur = [];
+    let field = "";
+    let inQuotes = false;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (inQuotes) {
+        if (ch === '"' && text[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else if (ch === '"') {
+          inQuotes = false;
+        } else {
+          field += ch;
+        }
+      } else {
+        if (ch === '"') {
+          inQuotes = true;
+        } else if (ch === ",") {
+          cur.push(field);
+          field = "";
+        } else if (ch === "\n") {
+          cur.push(field);
+          rows.push(cur);
+          cur = [];
+          field = "";
+        } else if (ch !== "\r") {
+          field += ch;
+        }
+      }
+    }
+    if (field.length || cur.length) {
+      cur.push(field);
+      rows.push(cur);
+    }
+    return rows;
+  }
+
+  async function fetchSheet1Xlsx(sheetId) {
+    if (!window.XLSX) throw new Error("엑셀 파서 로딩 중이에요. 잠시 후 다시 눌러 주세요.");
+    const url = `https://docs.google.com/spreadsheets/d/${sheetId}/export?format=xlsx`;
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`현황 시트 접근 실패 (${res.status}). 공개 링크인지 확인해 주세요.`);
+    const buf = await res.arrayBuffer();
+    const wb = window.XLSX.read(buf, { type: "array", cellDates: true });
+
+    let label = "현황";
+    const cd = res.headers.get("Content-Disposition") || "";
+    const mUtf = cd.match(/filename\*=UTF-8''([^;]+)/i);
+    if (mUtf) {
+      try {
+        label = decodeURIComponent(mUtf[1]).replace(/\.xlsx$/i, "").trim();
+      } catch (_) {}
+    }
+
+    const mDate = label.match(/(\d{1,2})[./-](\d{1,2})/);
+    const tagPrefix = mDate ? `현황${Number(mDate[1])}.${String(Number(mDate[2])).padStart(2, "0")}` : "현황";
+
+    const parsed = [];
+    for (const sname of wb.SheetNames) {
+      const sNorm = String(sname || "").replace(/\s+/g, "");
+      if (sNorm !== "LEP(광양)" && sNorm !== "LEP(부산)") continue;
+      const ws = wb.Sheets[sname];
+      if (!ws || !ws["!ref"]) continue;
+      const range = window.XLSX.utils.decode_range(ws["!ref"]);
+
+      // Build merged cell value map
+      const mergedVal = new Map();
+      const merges = ws["!merges"] || [];
+      for (const m of merges) {
+        const topAddr = window.XLSX.utils.encode_cell({ r: m.s.r, c: m.s.c });
+        const topCell = ws[topAddr];
+        if (!topCell || topCell.v === undefined || topCell.v === null) continue;
+        for (let r = m.s.r; r <= m.e.r; r++) {
+          for (let c = m.s.c; c <= m.e.c; c++) {
+            mergedVal.set(`${r},${c}`, topCell.v);
+          }
+        }
+      }
+
+      const cellVal = (r, c) => {
+        const addr = window.XLSX.utils.encode_cell({ r, c });
+        const cell = ws[addr];
+        if (cell && cell.v !== undefined && cell.v !== null && String(cell.v).trim() !== "") return cell.v;
+        const mv = mergedVal.get(`${r},${c}`);
+        return mv !== undefined ? mv : "";
+      };
+
+      let hdrRow = -1;
+      const colMap = {};
+      const maxR = Math.min(range.e.r, 10);
+      const maxC = Math.min(range.e.c, 30);
+      for (let r = 0; r <= maxR; r++) {
+        const rowUp = [];
+        for (let c = 0; c <= maxC; c++) {
+          rowUp.push(String(cellVal(r, c)).replace(/\s+/g, "").toUpperCase());
+        }
+        if (rowUp.some((x) => x.includes("CNTR"))) {
+          hdrRow = r;
+          rowUp.forEach((h, idx) => {
+            if (h.includes("CNTR") && colMap.cntr === undefined) colMap.cntr = idx;
+            if (h.includes("LINE") && colMap.line === undefined) colMap.line = idx;
+            if (h.includes("선적일") && colMap.ship_date === undefined) colMap.ship_date = idx;
+            if (h.includes("반입지") && colMap.yard === undefined) colMap.yard = idx;
+          });
+          break;
+        }
+      }
+      if (hdrRow === -1 || colMap.cntr === undefined) continue;
+
+      for (let r = hdrRow + 1; r <= range.e.r; r++) {
+        const key = normCntr(cellVal(r, colMap.cntr));
+        if (!isValidCntr(key)) continue;
+        const line = colMap.line !== undefined ? String(cellVal(r, colMap.line)).trim() : "";
+        const sdate = colMap.ship_date !== undefined ? normDate(cellVal(r, colMap.ship_date)) : "";
+        const yard = colMap.yard !== undefined ? mapYard(cellVal(r, colMap.yard)) : "";
+        parsed.push([key, line, sdate, yard, `${tagPrefix}/${sname}`, r + 1, 1]);
+      }
+    }
+    return { rows: parsed, label };
+  }
+
+  async function fetchSheet2Pivot(sheetId) {
+    const url = `https://docs.google.com/spreadsheets/d/${sheetId}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent("센터 피벗(新)")}`;
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`센터 피벗 시트 접근 실패 (${res.status}).`);
+    const text = await res.text();
+    const csvRows = parseCSV(text);
+    const blocks = [
+      ["공장/B1", 20, 21, 24, 27],
+      ["LEP/B2", 35, 36, 39, 42],
+      ["B3", 49, 50, 53, 56],
+    ];
+    const parsed = [];
+    for (const [, cDate, cLine, cCntr, cYard] of blocks) {
+      let curDate = "";
+      let curLine = "";
+      for (let ri = 1; ri < csvRows.length; ri++) {
+        const row = csvRows[ri];
+        if (row.length <= cCntr) continue;
+        const dv = (row[cDate] || "").trim();
+        const lv = (row[cLine] || "").trim();
+        if (dv && !["선적일", "합계", "총합계"].includes(dv)) curDate = dv;
+        if (lv && !["LINE", "합계", "총합계"].includes(lv)) curLine = lv;
+        const key = normCntr(row[cCntr]);
+        if (!isValidCntr(key)) continue;
+        const yard = mapYard(row[cYard] || "");
+        parsed.push([key, curLine, normDate(curDate), yard, "센터 피벗(新)", ri + 1, 2]);
+      }
+    }
+    return { rows: parsed };
+  }
+
+  function uniqueCount() {
+    const set = new Set();
+    for (let i = 0; i < state.rows.length; i++) set.add(state.rows[i][0]);
+    return set.size;
+  }
+
+  function renderMeta() {
+    const c = state.cfg;
+    const today = todayMD();
+    el.metaRow.innerHTML =
+      `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "현황")}</strong> ${c.sheet1_rows}건 · ${escapeHtml(c.sheet1_updated_at)}</span>` +
+      `<span class="meta-item"><strong>센터 피벗(新)</strong> ${c.sheet2_rows}건 · ${escapeHtml(c.sheet2_updated_at)}</span>` +
+      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)}</span>`;
+    const todayChip = el.filterChips.querySelector('[data-filter="today"]');
+    if (todayChip) todayChip.textContent = `오늘 ${today}`;
+  }
+
+  function parseQueries(raw) {
+    return String(raw || "").trim().split(/[\s,;/]+/).map(normCntr).filter(Boolean);
+  }
+
+  function renderResults(saveMatch) {
+    const today = todayMD();
+    const tokens = parseQueries(state.query);
+    const f = state.filter;
+    const isIdle = tokens.length === 0 && f === "all";
+
+    if (isIdle) {
+      el.resultCount.innerHTML = `<strong>최근 검색</strong> ${state.recent.length}건`;
+      if (state.recent.length === 0) {
+        el.resultList.innerHTML = `<div class="empty">아직 최근 검색한 컨테이너가 없어요.<br>번호를 입력하거나 <strong>📷 촬영</strong> · <strong>🖼️ 앨범</strong>으로 조회해 보세요.</div>`;
+        return;
+      }
+      const clearBtnHtml = `<button class="chip" type="button" id="clearRecentBtn" style="align-self:flex-end;margin-bottom:4px;">전체 지우기</button>`;
+      const rowsHtml = state.recent.map((r) => {
+        const [cntr, line, shipDate, yard, source, rowNum] = r;
+        const isToday = shipDate === today;
+        const dateCls = isToday ? "date-tag is-today" : "date-tag";
+        const plain = `${cntr} | ${line || "(공란)"} | ${isToday ? "🟡 " : ""}${shipDate || "-"} | ${yard || "-"} | ${source} (${rowNum}행)`;
+        return (
+          `<div class="recent-row">` +
+            `<button class="row-item" type="button" data-copy="${escapeHtml(plain)}">` +
+              `<div class="row-line">` +
+                `<span class="cntr-code">${escapeHtml(cntr)}</span>` +
+                `<span class="sep">|</span>` +
+                `<span class="line-tag">${escapeHtml(line || "(공란)")}</span>` +
+                `<span class="sep">|</span>` +
+                `<span class="${dateCls}">${isToday ? "● " : ""}${escapeHtml(shipDate || "-")}</span>` +
+                `<span class="sep">|</span>` +
+                `<span class="yard-tag">${escapeHtml(yard || "-")}</span>` +
+                `<span class="sep">|</span>` +
+                `<span class="src-tag">${escapeHtml(source)} (${rowNum}행)</span>` +
+              `</div>` +
+            `</button>` +
+            `<button class="row-del-btn" type="button" data-del="${escapeHtml(cntr)}" aria-label="${escapeHtml(cntr)} 삭제">×</button>` +
+          `</div>`
+        );
+      }).join("");
+      el.resultList.innerHTML = clearBtnHtml + rowsHtml;
+      const clr = document.getElementById("clearRecentBtn");
+      if (clr) clr.addEventListener("click", clearRecent);
+      return;
+    }
+
+    const out = [];
+    for (let i = 0; i < state.rows.length; i++) {
+      const r = state.rows[i];
+      const [cntr, , shipDate, yard] = r;
+      if (f === "today" && shipDate !== today) continue;
+      if ((f === "광양" || f === "부산" || f === "북항") && yard !== f) continue;
+      if (tokens.length > 0 && !tokens.some((t) => cntr.includes(t))) continue;
+      out.push(r);
+    }
+
+    if (saveMatch && tokens.length > 0 && out.length > 0) {
+      saveRecent(out);
+    }
+
+    const limit = state.query.trim() ? 150 : 60;
+    const shown = out.slice(0, limit);
+    const suffix = out.length > shown.length ? ` (상위 ${shown.length}건)` : "";
+    el.resultCount.innerHTML = `<strong>${out.length}</strong>건${suffix}`;
+
+    if (out.length === 0) {
+      el.resultList.innerHTML = state.rows.length === 0
+        ? `<div class="empty">아직 시트 데이터가 없어요.<br>상단 <strong>새로고침</strong>을 눌러 불러와 주세요.</div>`
+        : `<div class="empty"><strong>${escapeHtml(state.query || "선택 조건")}</strong>에 맞는 컨테이너가 없어요.</div>`;
+      return;
+    }
+
+    el.resultList.innerHTML = shown.map((r) => {
+      const [cntr, line, shipDate, yard, source, rowNum] = r;
+      const isToday = shipDate === today;
+      const dateCls = isToday ? "date-tag is-today" : "date-tag";
+      const plain = `${cntr} | ${line || "(공란)"} | ${isToday ? "🟡 " : ""}${shipDate || "-"} | ${yard || "-"} | ${source} (${rowNum}행)`;
+      return (
+        `<button class="row-item" type="button" data-copy="${escapeHtml(plain)}" data-cntr="${escapeHtml(cntr)}">` +
+          `<div class="row-line">` +
+            `<span class="cntr-code">${escapeHtml(cntr)}</span>` +
+            `<span class="sep">|</span>` +
+            `<span class="line-tag">${escapeHtml(line || "(공란)")}</span>` +
+            `<span class="sep">|</span>` +
+            `<span class="${dateCls}">${isToday ? "● " : ""}${escapeHtml(shipDate || "-")}</span>` +
+            `<span class="sep">|</span>` +
+            `<span class="yard-tag">${escapeHtml(yard || "-")}</span>` +
+            `<span class="sep">|</span>` +
+            `<span class="src-tag">${escapeHtml(source)} (${rowNum}행)</span>` +
+          `</div>` +
+        `</button>`
+      );
+    }).join("");
+  }
+
+  async function fetchFromAppsScript(scriptUrl) {
+    const res = await fetch(scriptUrl, { redirect: "follow" });
+    if (!res.ok) throw new Error(`Apps Script 응답 오류 (${res.status})`);
+    const data = await res.json();
+    if (!data || !data.ok) {
+      throw new Error((data && data.error) || "Apps Script 데이터 오류");
+    }
+    return data;
+  }
+
+  async function refreshAll() {
+    if (state.busy) return;
+    state.busy = true;
+    el.refreshBtn.disabled = true;
+    el.saveAndLoadBtn.disabled = true;
+    el.refreshBtn.textContent = "불러오는 중...";
+
+    const scriptUrl = (state.cfg.apps_script_url || "").trim();
+    if (scriptUrl) {
+      setBanner("info", "구글 드라이브(Apps Script)에서 최신 시트를 자동으로 불러오는 중...");
+      try {
+        const data = await fetchFromAppsScript(scriptUrl);
+        state.rows = Array.isArray(data.rows) ? data.rows : [];
+        const s1 = data.sheet1 || {};
+        const s2 = data.sheet2 || {};
+        const ts = data.updated_at || nowStamp();
+        state.cfg.sheet1_label = s1.name || "현황";
+        if (s1.url) {
+          state.cfg.sheet1_url = s1.url;
+          el.sheet1Input.value = s1.url;
+        }
+        state.cfg.sheet1_rows = s1.count ?? 0;
+        state.cfg.sheet1_updated_at = ts;
+        state.cfg.sheet2_rows = s2.count ?? 0;
+        state.cfg.sheet2_updated_at = ts;
+        saveLocal();
+        renderMeta();
+        renderResults();
+        setBanner("ok", `자동 갱신 완료! ${state.cfg.sheet1_label} ${state.cfg.sheet1_rows}건 · 센터 피벗(新) ${state.cfg.sheet2_rows}건`);
+        showToast("최신 시트 자동 반영 완료");
+        state.busy = false;
+        el.refreshBtn.disabled = false;
+        el.saveAndLoadBtn.disabled = false;
+        el.refreshBtn.textContent = "새로고침";
+        return;
+      } catch (err) {
+        // Show error clearly and fall back to manual direct sheet URLs
+        setBanner("info", `자동 연동 실패(${err.message}) → 저장된 시트 링크로 불러오는 중...`);
+      }
+    }
+
+    const id1 = extractSheetId(state.cfg.sheet1_url);
+    const id2 = extractSheetId(state.cfg.sheet2_url);
+    if (!id1 || !id2) {
+      el.linksPanel.classList.add("open");
+      setBanner("err", "올바른 구글 스프레드시트 링크를 입력해 주세요.");
+      state.busy = false;
+      el.refreshBtn.disabled = false;
+      el.saveAndLoadBtn.disabled = false;
+      el.refreshBtn.textContent = "새로고침";
+      return;
+    }
+
+    try {
+      const s1 = await fetchSheet1Xlsx(id1);
+      setBanner("info", `1/2 ${s1.label} (${s1.rows.length}건) 완료 · 2/2 센터 피벗(新) 불러오는 중...`);
+      const s2 = await fetchSheet2Pivot(id2);
+      const ts = nowStamp();
+      state.rows = [...s1.rows, ...s2.rows];
+      state.cfg.sheet1_label = s1.label;
+      state.cfg.sheet1_rows = s1.rows.length;
+      state.cfg.sheet1_updated_at = ts;
+      state.cfg.sheet2_rows = s2.rows.length;
+      state.cfg.sheet2_updated_at = ts;
+      saveLocal();
+      renderMeta();
+      renderResults();
+      setBanner("ok", `새로고침 완료! ${s1.label} ${s1.rows.length}건 · 센터 피벗(新) ${s2.rows.length}건`);
+      showToast("시트 새로고침 완료");
+    } catch (err) {
+      setBanner("err", err.message || "시트를 불러오지 못했어요.");
+    } finally {
+      state.busy = false;
+      el.refreshBtn.disabled = false;
+      el.saveAndLoadBtn.disabled = false;
+      el.refreshBtn.textContent = "새로고침";
+    }
+  }
+
+  function saveLinksOnly() {
+    const su = el.scriptUrlInput ? el.scriptUrlInput.value.trim() : "";
+    const u1 = el.sheet1Input.value.trim();
+    const u2 = el.sheet2Input.value.trim();
+    if (!su && (!extractSheetId(u1) || !extractSheetId(u2))) {
+      setBanner("err", "Apps Script 주소 또는 구글 스프레드시트 URL을 입력해 주세요.");
+      return false;
+    }
+    state.cfg.apps_script_url = su;
+    if (u1) state.cfg.sheet1_url = u1;
+    if (u2) state.cfg.sheet2_url = u2;
+    saveLocal();
+    return true;
+  }
+
+  // Camera + OCR (Tesseract.js) — Multi-pass preprocessing + ISO 6346 smart correction + sheet fuzzy match
+  const LET_FIX = { "0": "O", "1": "I", "2": "Z", "4": "A", "5": "S", "6": "G", "8": "B" };
+  const DIG_FIX = { "O": "0", "Q": "0", "D": "0", "I": "1", "L": "1", "T": "1", "Z": "2", "S": "5", "G": "6", "B": "8", "A": "4" };
+
+  function coerceIso6346(token) {
+    const t = String(token || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if (t.length < 10 || t.length > 11) return "";
+    let out = "";
+    for (let i = 0; i < 4; i++) {
+      const ch = t[i];
+      out += /[A-Z]/.test(ch) ? ch : (LET_FIX[ch] || ch);
+    }
+    for (let i = 4; i < t.length; i++) {
+      const ch = t[i];
+      out += /\d/.test(ch) ? ch : (DIG_FIX[ch] || ch);
+    }
+    return /^[A-Z]{4}\d{6,7}$/.test(out) ? out : "";
+  }
+
+  function levenshtein(a, b) {
+    if (a === b) return 0;
+    const m = a.length, n = b.length;
+    if (!m) return n;
+    if (!n) return m;
+    const dp = new Array(n + 1);
+    for (let j = 0; j <= n; j++) dp[j] = j;
+    for (let i = 1; i <= m; i++) {
+      let prev = dp[0];
+      dp[0] = i;
+      for (let j = 1; j <= n; j++) {
+        const tmp = dp[j];
+        const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+        dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + cost);
+        prev = tmp;
+      }
+    }
+    return dp[n];
+  }
+
+  function getKnownSetAndList() {
+    const set = new Set();
+    for (let i = 0; i < state.rows.length; i++) set.add(state.rows[i][0]);
+    return { set, list: Array.from(set) };
+  }
+
+  function matchAgainstSheet(rawCands, rawCompact) {
+    const { set, list } = getKnownSetAndList();
+    if (list.length === 0) return { matched: rawCands, corrected: false };
+
+    const exact = new Set();
+    const fuzzy = new Set();
+
+    // 1. Direct exact matches (including coerced ISO tokens)
+    for (const c of rawCands) {
+      if (set.has(c)) exact.add(c);
+      if (c.length === 10) {
+        for (const k of list) {
+          if (k.startsWith(c)) exact.add(k);
+        }
+      }
+    }
+    if (exact.size > 0) return { matched: Array.from(exact), corrected: false };
+
+    // 2. Sliding window substring check against compact OCR text (handles glued text)
+    if (rawCompact && rawCompact.length >= 10) {
+      for (const k of list) {
+        if (rawCompact.includes(k)) {
+          exact.add(k);
+        } else if (k.length === 11 && rawCompact.includes(k.slice(4, 10))) {
+          // 6-digit serial exact hit inside noisy OCR
+          fuzzy.add(k);
+        }
+      }
+      if (exact.size > 0) return { matched: Array.from(exact), corrected: false };
+    }
+
+    // 3. Fuzzy edit-distance <= 2 on ISO candidates
+    for (const c of rawCands) {
+      if (c.length < 7) continue;
+      if (c.length === 6 || c.length === 7) {
+        // digits-only partial
+        for (const k of list) {
+          if (k.slice(4).includes(c)) fuzzy.add(k);
+        }
+        continue;
+      }
+      let bestK = null;
+      let bestD = 3;
+      for (const k of list) {
+        const d = levenshtein(c, k);
+        if (d < bestD) {
+          bestD = d;
+          bestK = k;
+        }
+      }
+      if (bestK && bestD <= 2) fuzzy.add(bestK);
+    }
+
+    if (fuzzy.size > 0) {
+      return { matched: Array.from(fuzzy).slice(0, 6), corrected: true };
+    }
+    return { matched: rawCands, corrected: false };
+  }
+
+  function closeCamera() {
+    el.scannerModal.classList.remove("open");
+    if (el.previewImage) el.previewImage.removeAttribute("src");
+  }
+
+  function computeOtsuThreshold(gray) {
+    const hist = new Uint32Array(256);
+    for (let i = 0; i < gray.length; i++) hist[gray[i]]++;
+    const total = gray.length;
+    let sum = 0;
+    for (let t = 0; t < 256; t++) sum += t * hist[t];
+    let sumB = 0, wB = 0, maxVar = 0, threshold = 128;
+    for (let t = 0; t < 256; t++) {
+      wB += hist[t];
+      if (wB === 0) continue;
+      const wF = total - wB;
+      if (wF === 0) break;
+      sumB += t * hist[t];
+      const mB = sumB / wB;
+      const mF = (sum - sumB) / wF;
+      const between = wB * wF * (mB - mF) * (mB - mF);
+      if (between > maxVar) {
+        maxVar = between;
+        threshold = t;
+      }
+    }
+    return threshold;
+  }
+
+  function buildPreprocessedCanvas(source, mode, cropMode) {
+    const cv = document.createElement("canvas");
+    const ctx = cv.getContext("2d", { willReadFrequently: true });
+    const sw = source.videoWidth || source.naturalWidth || source.width;
+    const sh = source.videoHeight || source.naturalHeight || source.height;
+    if (!sw || !sh) return null;
+
+    // Wider vertical crop so cover-scaled preview never clips the number
+    let sx = 0, sy = 0, cw = sw, ch = sh;
+    if (cropMode === "guide") {
+      sx = Math.floor(sw * 0.04);
+      sy = Math.floor(sh * 0.22);
+      cw = Math.floor(sw * 0.92);
+      ch = Math.floor(sh * 0.56);
+    }
+
+    const targetW = Math.min(1600, Math.max(720, cw));
+    const scale = targetW / cw;
+    cv.width = Math.max(480, Math.floor(cw * scale));
+    cv.height = Math.max(240, Math.floor(ch * scale));
+    ctx.drawImage(source, sx, sy, cw, ch, 0, 0, cv.width, cv.height);
+
+    const img = ctx.getImageData(0, 0, cv.width, cv.height);
+    const d = img.data;
+    const gray = new Uint8Array(cv.width * cv.height);
+    let minG = 255, maxG = 0;
+    for (let i = 0, p = 0; i < d.length; i += 4, p++) {
+      const g = Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
+      gray[p] = g;
+      if (g < minG) minG = g;
+      if (g > maxG) maxG = g;
+    }
+
+    if (mode === "contrast") {
+      const span = Math.max(1, maxG - minG);
+      for (let i = 0, p = 0; i < d.length; i += 4, p++) {
+        const v = Math.round(((gray[p] - minG) / span) * 255);
+        d[i] = d[i + 1] = d[i + 2] = v;
+      }
+    } else {
+      const thr = computeOtsuThreshold(gray);
+      const invert = mode === "inv";
+      for (let i = 0, p = 0; i < d.length; i += 4, p++) {
+        const isLight = gray[p] >= thr;
+        const v = invert ? (isLight ? 0 : 255) : (isLight ? 255 : 0);
+        d[i] = d[i + 1] = d[i + 2] = v;
+      }
+    }
+
+    ctx.putImageData(img, 0, 0);
+    return cv;
+  }
+
+  function extractContainerCandidates(rawText) {
+    const cleaned = String(rawText || "")
+      .toUpperCase()
+      .replace(/[|]/g, "I")
+      .replace(/[^A-Z0-9\s]/g, " ");
+    const joined = cleaned.replace(/\s+/g, " ");
+    const compact = cleaned.replace(/\s+/g, "");
+
+    const found = new Set();
+    // 1. Standard 4-char + 6~7 char tokens (allowing common OCR letter/digit swaps)
+    const reLoose = /([A-Z0-9]{4})\s*([A-Z0-9]{3})\s*([A-Z0-9]{3})\s*([A-Z0-9]?)/g;
+    let m;
+    while ((m = reLoose.exec(joined)) !== null) {
+      const fixed = coerceIso6346(`${m[1]}${m[2]}${m[3]}${m[4] || ""}`);
+      if (fixed) found.add(fixed);
+    }
+    const reCompact = /([A-Z]{4}[A-Z0-9]{6,7})/g;
+    while ((m = reCompact.exec(compact)) !== null) {
+      const fixed = coerceIso6346(m[1]);
+      if (fixed) found.add(fixed);
+    }
+    // 2. Fallback: 6~7 digit serial numbers
+    const reNum = /\b(\d{6,7})\b/g;
+    while ((m = reNum.exec(joined)) !== null) {
+      found.add(m[1]);
+    }
+    return { cands: Array.from(found), compact, snippet: joined.slice(0, 60).trim() };
+  }
+
+  async function ensureOcrWorker() {
+    if (!window.Tesseract) {
+      throw new Error("OCR 엔진을 아직 불러오지 못했어요. 잠시 후 다시 시도해 주세요.");
+    }
+    if (!state.ocrWorker) {
+      state.ocrWorker = await window.Tesseract.createWorker("eng");
+      await state.ocrWorker.setParameters({
+        tessedit_char_whitelist: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ",
+        tessedit_pageseg_mode: "11",
+      });
+    }
+    return state.ocrWorker;
+  }
+
+  async function runMultiPassOcr(source, cropMode) {
+    el.scannerStatus.textContent = "글자 인식 중... (고대비 분석)";
+    const worker = await ensureOcrWorker();
+    const { set } = getKnownSetAndList();
+    const passes = [
+      { mode: "contrast", label: "선명도 보정" },
+      { mode: "inv", label: "흰 글씨 반전" },
+      { mode: "bin", label: "검은 글씨 이진화" },
+    ];
+
+    let bestResult = { cands: [], corrected: false, snippet: "" };
+    for (let i = 0; i < passes.length; i++) {
+      const p = passes[i];
+      el.scannerStatus.textContent = `글자 인식 중... (${i + 1}/${passes.length} ${p.label})`;
+      const cv = buildPreprocessedCanvas(source, p.mode, cropMode);
+      if (!cv) continue;
+      const { data } = await worker.recognize(cv);
+      const { cands, compact, snippet } = extractContainerCandidates(data.text);
+      if (snippet && !bestResult.snippet) bestResult.snippet = snippet;
+      if (cands.length === 0 && compact.length < 10) continue;
+
+      const { matched, corrected } = matchAgainstSheet(cands, compact);
+      // Immediate exit on exact match with today's sheet!
+      if (matched.some((x) => set.has(x)) && !corrected) {
+        return { cands: matched, corrected: false, snippet };
+      }
+      if (matched.some((x) => set.has(x))) {
+        bestResult = { cands: matched, corrected, snippet };
+      } else if (bestResult.cands.length === 0 && matched.length > 0) {
+        bestResult = { cands: matched, corrected, snippet };
+      }
+    }
+    return bestResult;
+  }
+
+  function applyDetectedResult(res) {
+    const cands = res && res.cands ? res.cands : [];
+    if (cands.length === 0) {
+      const hint = res && res.snippet ? ` (읽힌 값: ${res.snippet})` : "";
+      el.scannerStatus.textContent = `번호를 못 찾았어요. 더 가까이·수평으로 찍어 주세요.${hint}`;
+      return;
+    }
+    closeCamera();
+    state.query = cands.join(" ");
+    el.searchInput.value = state.query;
+    el.clearBtn.classList.add("show");
+    el.ocrDetected.classList.add("show");
+    const badge = res.corrected
+      ? `<span style="color:#92400e;font-weight:700;">시트 자동 보정됨</span> `
+      : "";
+    el.ocrDetected.innerHTML =
+      `<span>인식됨:</span> ${badge}` +
+      cands.map((c) => `<strong>${escapeHtml(c)}</strong>`).join(" · ") +
+      ` <span style="color:var(--quiet)">(다르면 위에서 바로 수정)</span>`;
+    renderResults(true);
+    showToast(`${cands.length}개 번호 인식 완료`);
+  }
+
+  // Event bindings
+  el.toggleLinksBtn.addEventListener("click", () => el.linksPanel.classList.toggle("open"));
+  el.refreshBtn.addEventListener("click", refreshAll);
+
+  el.saveLinksBtn.addEventListener("click", () => {
+    if (saveLinksOnly()) {
+      setBanner("ok", "링크를 저장했어요. 새로고침을 누르면 반영돼요.");
+      showToast("링크 저장 완료");
+    }
+  });
+
+  el.saveAndLoadBtn.addEventListener("click", async () => {
+    if (saveLinksOnly()) {
+      await refreshAll();
+      el.linksPanel.classList.remove("open");
+    }
+  });
+
+  function triggerManualSearch() {
+    state.query = el.searchInput.value;
+    el.clearBtn.classList.toggle("show", state.query.length > 0);
+    el.ocrDetected.classList.remove("show");
+    el.searchInput.blur();
+    renderResults(true);
+  }
+
+  el.searchBtn.addEventListener("click", triggerManualSearch);
+
+  el.searchInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      triggerManualSearch();
+    }
+  });
+
+  el.searchInput.addEventListener("input", () => {
+    state.query = el.searchInput.value;
+    el.clearBtn.classList.toggle("show", state.query.length > 0);
+    el.ocrDetected.classList.remove("show");
+    renderResults();
+  });
+
+  el.clearBtn.addEventListener("click", () => {
+    state.query = "";
+    el.searchInput.value = "";
+    el.clearBtn.classList.remove("show");
+    el.ocrDetected.classList.remove("show");
+    el.searchInput.focus();
+    renderResults();
+  });
+
+  el.filterChips.addEventListener("click", (e) => {
+    const btn = e.target.closest(".chip");
+    if (!btn) return;
+    state.filter = btn.dataset.filter || "all";
+    el.filterChips.querySelectorAll(".chip").forEach((c) => c.classList.toggle("active", c === btn));
+    renderResults();
+  });
+
+  el.resultList.addEventListener("click", async (e) => {
+    const delBtn = e.target.closest(".row-del-btn");
+    if (delBtn) {
+      e.stopPropagation();
+      const targetCntr = delBtn.dataset.del;
+      if (targetCntr) {
+        removeRecentItem(targetCntr);
+        showToast("검색 기록 삭제했어요");
+      }
+      return;
+    }
+    const btn = e.target.closest(".row-item");
+    if (!btn) return;
+    const cntr = btn.dataset.cntr;
+    if (cntr) {
+      const matched = state.rows.filter((r) => r[0] === cntr);
+      if (matched.length > 0) saveRecent(matched);
+    }
+    const text = btn.dataset.copy || "";
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast("한 줄 결과 복사했어요");
+    } catch (_) {
+      showToast("길게 눌러 복사해 주세요");
+    }
+  });
+
+  el.closeCameraBtn.addEventListener("click", closeCamera);
+
+  async function handleImageFile(e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    el.scannerModal.classList.add("open");
+    el.scannerStatus.textContent = "사진 불러오는 중...";
+    const objUrl = URL.createObjectURL(file);
+    if (el.previewImage) el.previewImage.src = objUrl;
+    const img = new Image();
+    img.onload = async () => {
+      try {
+        const res = await runMultiPassOcr(img, "full");
+        applyDetectedResult(res);
+      } catch (err) {
+        el.scannerStatus.textContent = err.message || "인식 실패";
+      } finally {
+        URL.revokeObjectURL(objUrl);
+        e.target.value = "";
+      }
+    };
+    img.onerror = () => {
+      el.scannerStatus.textContent = "사진을 열지 못했어요.";
+      URL.revokeObjectURL(objUrl);
+      e.target.value = "";
+    };
+    img.src = objUrl;
+  }
+
+  el.cameraFileInput.addEventListener("change", handleImageFile);
+  el.albumFileInput.addEventListener("change", handleImageFile);
+
+  // Init
+  loadLocal();
+  renderMeta();
+  renderResults();
+  if (state.rows.length === 0) {
+    refreshAll();
+  }
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("./sw.js").catch(() => {});
+  }
+})();

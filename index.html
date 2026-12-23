@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#111214">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="컨테이너조회">
+  <title>컨테이너 스캐너</title>
+  <link rel="manifest" href="./manifest.json">
+  <link rel="apple-touch-icon" href="./icon-192.png">
+  <link rel="stylesheet" href="./styles.css">
+  <!-- SheetJS for in-browser XLSX parsing (merged cells included) -->
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js" defer></script>
+  <!-- Tesseract.js v5 for on-device container number OCR -->
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js" defer></script>
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <div class="wrap">
+    <div class="header">
+      <h1 class="title">🚢 컨테이너 스캐너</h1>
+      <div class="header-actions">
+        <button class="btn" id="toggleLinksBtn" type="button">시트 링크</button>
+        <button class="btn btn-key" id="refreshBtn" type="button">새로고침</button>
+      </div>
+    </div>
+
+    <div class="status-banner" id="statusBanner" role="status"></div>
+
+    <section class="card panel" id="linksPanel" aria-label="시트 링크 설정">
+      <div class="field-group">
+        <label class="field-label" for="scriptUrlInput">자동 연동 주소 (Apps Script /exec)</label>
+        <input class="url-input" id="scriptUrlInput" type="url" inputmode="url" placeholder="https://script.google.com/macros/s/.../exec">
+        <div class="field-hint">드라이브의 최신 현황-MM.DD + 센터 피벗(新)을 자동으로 불러옵니다. (비우면 아래 수동 링크 사용)</div>
+      </div>
+      <div class="field-group">
+        <label class="field-label" for="sheet1Input">당일 현황 시트 링크 (수동 백업용)</label>
+        <input class="url-input" id="sheet1Input" type="url" inputmode="url" placeholder="https://docs.google.com/spreadsheets/d/...">
+        <div class="field-hint">공개 설정(링크가 있는 모든 사용자)된 구글 스프레드시트 주소를 붙여 넣으세요.</div>
+      </div>
+      <div class="field-group">
+        <label class="field-label" for="sheet2Input">센터 피벗(新) 시트 링크</label>
+        <input class="url-input" id="sheet2Input" type="url" inputmode="url" placeholder="https://docs.google.com/spreadsheets/d/...">
+        <div class="field-hint">두 번째 파일에서는 '센터 피벗(新)' 시트만 읽습니다.</div>
+      </div>
+      <div class="btn-row">
+        <button class="btn" id="saveLinksBtn" type="button">링크만 저장</button>
+        <button class="btn btn-key" id="saveAndLoadBtn" type="button">저장하고 불러오기</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="meta-row" id="metaRow">
+        <span class="meta-item">시트 데이터 준비 중...</span>
+      </div>
+
+      <div class="search-row">
+        <div class="search-box">
+          <input
+            class="search-input"
+            id="searchInput"
+            type="text"
+            autocomplete="off"
+            autocapitalize="characters"
+            spellcheck="false"
+            enterkeyhint="search"
+            placeholder="컨테이너 번호 입력"
+          >
+          <button class="clear-btn" id="clearBtn" type="button" aria-label="지우기">×</button>
+        </div>
+        <button class="btn btn-key search-btn" id="searchBtn" type="button">검색</button>
+      </div>
+      <div class="scan-btn-row">
+        <label class="btn btn-amber scan-btn" for="cameraFileInput" role="button">📷 촬영</label>
+        <label class="btn scan-btn" for="albumFileInput" role="button">🖼️ 앨범</label>
+      </div>
+
+      <input class="hidden-input" id="cameraFileInput" type="file" accept="image/*" capture="environment">
+      <input class="hidden-input" id="albumFileInput" type="file" accept="image/*">
+
+      <div class="ocr-detected" id="ocrDetected"></div>
+
+      <div class="chips" id="filterChips" role="tablist" aria-label="필터">
+        <button class="chip active" type="button" data-filter="all">전체</button>
+        <button class="chip today-chip" type="button" data-filter="today">오늘 선적</button>
+        <button class="chip" type="button" data-filter="광양">광양</button>
+        <button class="chip" type="button" data-filter="부산">부산</button>
+        <button class="chip" type="button" data-filter="북항">북항</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="result-head">
+        <span class="result-count" id="resultCount"><strong>0</strong>건</span>
+        <span>줄을 누르면 복사돼요</span>
+      </div>
+      <div class="list" id="resultList"></div>
+    </section>
+  </div>
+
+  <!-- OCR Processing Overlay -->
+  <div class="scanner-modal" id="scannerModal" aria-modal="true" role="dialog">
+    <div class="scanner-top">
+      <span class="scanner-title">컨테이너 번호 인식</span>
+      <button class="btn" id="closeCameraBtn" type="button">닫기</button>
+    </div>
+    <div class="scanner-stage preview-stage">
+      <img id="previewImage" alt="선택한 컨테이너 사진">
+    </div>
+    <div class="scanner-status" id="scannerStatus">사진 분석 준비 중...</div>
+    <div class="scanner-controls">
+      <label class="btn" for="albumFileInput" role="button">🖼️ 앨범 다시 선택</label>
+      <label class="btn btn-amber" for="cameraFileInput" role="button">📷 다시 촬영</label>
+    </div>
+  </div>
+
+  <canvas id="workCanvas" class="hidden-input"></canvas>
+  <div class="toast" id="toast" role="alert">복사했어요</div>
+</body>
+</html>

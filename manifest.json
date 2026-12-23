@@ -1,0 +1,15 @@
+{
+  "name": "컨테이너 스캐너",
+  "short_name": "컨테이너조회",
+  "description": "컨테이너 번호 카메라 스캔 및 현황·센터 피벗 즉시 조회 PWA",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#F6F7F9",
+  "theme_color": "#111214",
+  "icons": [
+    { "src": "./icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "./icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}
