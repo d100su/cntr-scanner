@@ -1354,7 +1354,83 @@
     return state.ocrWorker;
   }
 
+  function buildJpegBase64FromSource(source, cropMode) {
+    const sw = source.videoWidth || source.naturalWidth || source.width;
+    const sh = source.videoHeight || source.naturalHeight || source.height;
+    if (!sw || !sh) return null;
+
+    let sx = 0, sy = 0, cw = sw, ch = sh;
+    if (cropMode === "guide") {
+      sx = Math.floor(sw * 0.04);
+      sy = Math.floor(sh * 0.22);
+      cw = Math.floor(sw * 0.92);
+      ch = Math.floor(sh * 0.56);
+    }
+
+    const maxSide = 1280;
+    const scale = Math.min(1, maxSide / Math.max(cw, ch));
+    const cv = document.createElement("canvas");
+    cv.width = Math.max(320, Math.round(cw * scale));
+    cv.height = Math.max(200, Math.round(ch * scale));
+    const ctx = cv.getContext("2d");
+    ctx.drawImage(source, sx, sy, cw, ch, 0, 0, cv.width, cv.height);
+    const dataUrl = cv.toDataURL("image/jpeg", 0.82);
+    const comma = dataUrl.indexOf(",");
+    return comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
+  }
+
+  async function runGeminiOcr(source, cropMode) {
+    const scriptUrl = (state.cfg.apps_script_url || "").trim();
+    if (!scriptUrl) return { ok: false, error: "no_script_url" };
+    const b64 = buildJpegBase64FromSource(source, cropMode);
+    if (!b64) return { ok: false, error: "encode_failed" };
+
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 18000) : null;
+    try {
+      const res = await fetch(scriptUrl, {
+        method: "POST",
+        // text/plain avoids CORS preflight OPTIONS on Apps Script Web App
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify({
+          mode: "ocr",
+          image_base64: b64,
+          mime_type: "image/jpeg",
+        }),
+        signal: ctrl ? ctrl.signal : undefined,
+      });
+      if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+      const data = await res.json();
+      if (!data || !data.ok) return { ok: false, error: (data && data.error) || "gemini_error" };
+      const rawCands = Array.isArray(data.containers) ? data.containers : [];
+      if (rawCands.length === 0) {
+        return { ok: true, cands: [], corrected: false, engine: "gemini", model: data.model || "", snippet: data.raw || "" };
+      }
+      const { matched, corrected } = matchAgainstSheet(rawCands, "");
+      return { ok: true, cands: matched, corrected, engine: "gemini", model: data.model || "", snippet: rawCands.join(" ") };
+    } catch (err) {
+      return { ok: false, error: (err && err.message) || "network_error" };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
   async function runMultiPassOcr(source, cropMode) {
+    // 1) Try Gemini Flash AI OCR via Apps Script first (95%+ accuracy, key hidden in Script Properties)
+    if ((state.cfg.apps_script_url || "").trim()) {
+      el.scannerStatus.textContent = "✨ AI로 컨테이너 번호 읽는 중...";
+      const aiRes = await runGeminiOcr(source, cropMode);
+      if (aiRes && aiRes.ok && aiRes.cands && aiRes.cands.length > 0) {
+        return aiRes;
+      }
+      if (aiRes && !aiRes.ok && aiRes.error === "gemini_key_missing") {
+        el.scannerStatus.textContent = "AI 키 미등록 · 기본 인식으로 전환 중...";
+      } else {
+        el.scannerStatus.textContent = "기본 인식으로 재시도 중...";
+      }
+    }
+
+    // 2) Fallback: on-device Tesseract.js 3-pass OCR
     el.scannerStatus.textContent = "글자 인식 중... (고대비 분석)";
     const worker = await ensureOcrWorker();
     const { set } = getKnownSetAndList();
@@ -1364,7 +1440,7 @@
       { mode: "bin", label: "검은 글씨 이진화" },
     ];
 
-    let bestResult = { cands: [], corrected: false, snippet: "" };
+    let bestResult = { cands: [], corrected: false, snippet: "", engine: "tesseract" };
     for (let i = 0; i < passes.length; i++) {
       const p = passes[i];
       el.scannerStatus.textContent = `글자 인식 중... (${i + 1}/${passes.length} ${p.label})`;
@@ -1378,12 +1454,12 @@
       const { matched, corrected } = matchAgainstSheet(cands, compact);
       // Immediate exit on exact match with today's sheet!
       if (matched.some((x) => set.has(x)) && !corrected) {
-        return { cands: matched, corrected: false, snippet };
+        return { cands: matched, corrected: false, snippet, engine: "tesseract" };
       }
       if (matched.some((x) => set.has(x))) {
-        bestResult = { cands: matched, corrected, snippet };
+        bestResult = { cands: matched, corrected, snippet, engine: "tesseract" };
       } else if (bestResult.cands.length === 0 && matched.length > 0) {
-        bestResult = { cands: matched, corrected, snippet };
+        bestResult = { cands: matched, corrected, snippet, engine: "tesseract" };
       }
     }
     return bestResult;
@@ -1401,11 +1477,14 @@
     el.searchInput.value = state.query;
     el.clearBtn.classList.add("show");
     el.ocrDetected.classList.add("show");
+    const engineBadge = res.engine === "gemini"
+      ? `<span style="color:#1D4ED8;font-weight:700;">✨ AI 인식</span> `
+      : "";
     const badge = res.corrected
       ? `<span style="color:#92400e;font-weight:700;">시트 자동 보정됨</span> `
       : "";
     el.ocrDetected.innerHTML =
-      `<span>인식됨:</span> ${badge}` +
+      `<span>인식됨:</span> ${engineBadge}${badge}` +
       cands.map((c) => `<strong>${escapeHtml(c)}</strong>`).join(" · ") +
       ` <span style="color:var(--quiet)">(다르면 위에서 바로 수정)</span>`;
     renderResults(true);
