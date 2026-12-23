@@ -5,6 +5,7 @@
 
   const STORAGE_CFG = "cntr_pwa_cfg_v1";
   const STORAGE_CACHE = "cntr_pwa_rows_v1";
+  const STORAGE_BLANK = "cntr_pwa_blank_rows_v1";
   const STORAGE_RECENT = "cntr_pwa_recent_v1";
   const STORAGE_WORK = "cntr_pwa_work_status_v1";
   const STORAGE_WORK_META = "cntr_pwa_work_meta_v1";
@@ -23,6 +24,7 @@
       sheet2_rows: 0,
     },
     rows: [],
+    blankRows: [],
     recent: [],
     workStatus: {},
     workMeta: {},
@@ -250,6 +252,8 @@
       if (cfg) state.cfg = { ...state.cfg, ...cfg };
       const rows = JSON.parse(localStorage.getItem(STORAGE_CACHE) || "null");
       if (Array.isArray(rows)) state.rows = rows;
+      const brows = JSON.parse(localStorage.getItem(STORAGE_BLANK) || "null");
+      if (Array.isArray(brows)) state.blankRows = brows;
       const rec = JSON.parse(localStorage.getItem(STORAGE_RECENT) || "null");
       if (Array.isArray(rec)) state.recent = rec;
       const ws = JSON.parse(localStorage.getItem(STORAGE_WORK) || "null");
@@ -334,19 +338,22 @@
 
   const BUCKET_ORDER = ["1F", "2F", "W", "W(재)", "KK"];
 
-  function computeRemainStatsForRows(statusRows, useManualToggle) {
+  function computeRemainStatsForRows(statusRows, useManualToggle, blankRows) {
     const map20 = new Map();
     const map40 = new Map();
+    const blRows = Array.isArray(blankRows) ? blankRows : [];
+    const allRows = statusRows.concat(blRows);
     let totAll = 0;
     let totRemain = 0;
-    for (const r of statusRows) {
+    for (const r of allRows) {
       const size = is40ftRow(r) ? "40'" : "20'";
       const bucket = normalizeRemainBucket(r[7]);
       const target = size === "40'" ? map40 : map20;
       const g = target.get(bucket) || { remain: 0, total: 0 };
       g.total += 1;
       totAll += 1;
-      const done = useManualToggle ? isDone(r[0], r) : Number(r[8]) === 1;
+      const hasCntr = Boolean(r[0]);
+      const done = hasCntr && useManualToggle ? isDone(r[0], r) : Number(r[8]) === 1;
       if (!done) {
         g.remain += 1;
         totRemain += 1;
@@ -367,9 +374,10 @@
       return out;
     };
     return {
-      hasSheet1: statusRows.length > 0,
+      hasSheet1: allRows.length > 0,
       totRemain,
       totAll,
+      blankCount: blRows.length,
       items20: sortEntries(map20),
       items40: sortEntries(map40),
     };
@@ -377,7 +385,7 @@
 
   function computeRemainStats() {
     const statusRows = state.rows.filter((r) => Number(r[6]) === 1);
-    return computeRemainStatsForRows(statusRows, true);
+    return computeRemainStatsForRows(statusRows, true, state.blankRows);
   }
 
   function renderWorkSummary() {
@@ -433,10 +441,13 @@
     const perDay = [];
     let totAll = 0;
     let totRemain = 0;
+    let totBlank = 0;
     days.forEach((d) => {
       const isTodayEntry = d.offset_label === "D-day";
       const rows = Array.isArray(d.rows) ? d.rows : [];
-      const st = computeRemainStatsForRows(rows, isTodayEntry);
+      const blRows = Array.isArray(d.blank_rows) ? d.blank_rows : [];
+      const allRows = rows.concat(blRows);
+      const st = computeRemainStatsForRows(rows, isTodayEntry, blRows);
       perDay.push({
         label: isTodayEntry ? "오늘" : d.offset_label,
         dateTag: fmtSlashDate(d.date_tag),
@@ -445,13 +456,14 @@
       });
       totAll += st.totAll;
       totRemain += st.totRemain;
-      for (const r of rows) {
+      totBlank += blRows.length;
+      for (const r of allRows) {
         const size = is40ftRow(r) ? "40'" : "20'";
         const bucket = normalizeRemainBucket(r[7]);
         const target = size === "40'" ? map40 : map20;
         const g = target.get(bucket) || { remain: 0, total: 0 };
         g.total += 1;
-        const done = isTodayEntry ? isDone(r[0], r) : Number(r[8]) === 1;
+        const done = r[0] && isTodayEntry ? isDone(r[0], r) : Number(r[8]) === 1;
         if (!done) g.remain += 1;
         target.set(bucket, g);
       }
@@ -473,6 +485,7 @@
       hasSheet1: totAll > 0,
       totRemain,
       totAll,
+      blankCount: totBlank,
       perDay,
       items20: sortEntries(map20),
       items40: sortEntries(map40),
@@ -498,7 +511,7 @@
         sheetName: entry.name || "현황",
         isToday: isTodayEntry,
         isTotal: false,
-        stats: computeRemainStatsForRows(Array.isArray(entry.rows) ? entry.rows : [], isTodayEntry),
+        stats: computeRemainStatsForRows(Array.isArray(entry.rows) ? entry.rows : [], isTodayEntry, Array.isArray(entry.blank_rows) ? entry.blank_rows : []),
       };
     }
     return {
@@ -521,7 +534,7 @@
           `<span class="rt-cnt">${tot.totRemain}건</span>` +
         `</button>`;
         const dayTabs = remainState.days.map((d, i) => {
-          const st = computeRemainStatsForRows(Array.isArray(d.rows) ? d.rows : [], d.offset_label === "D-day");
+          const st = computeRemainStatsForRows(Array.isArray(d.rows) ? d.rows : [], d.offset_label === "D-day", Array.isArray(d.blank_rows) ? d.blank_rows : []);
           const active = i === remainState.activeIdx ? " active" : "";
           const sub = d.offset_label === "D-day" ? "오늘" : d.offset_label;
           return `<button class="remain-tab${active}" type="button" data-remain-day="${i}">` +
@@ -541,7 +554,8 @@
     const active = getActiveRemainEntry();
     const stats = active.stats;
     if (el.remainModalSub) {
-      el.remainModalSub.textContent = `${active.sheetName} 기준 · C열 색 반영 (0건 항목 숨김)`;
+      const blTxt = stats.blankCount > 0 ? ` · 번호미정 ${stats.blankCount}건 포함` : "";
+      el.remainModalSub.textContent = `${active.sheetName} 기준 · C열 색 반영${blTxt}`;
     }
     const errNote = remainState.error
       ? `<div class="remain-empty" style="padding:8px 0;font-size:12px;">과거 3일치 조회 대기 (${escapeHtml(remainState.error)})</div>`
@@ -729,6 +743,7 @@
     try {
       localStorage.setItem(STORAGE_CFG, JSON.stringify(state.cfg));
       localStorage.setItem(STORAGE_CACHE, JSON.stringify(state.rows));
+      localStorage.setItem(STORAGE_BLANK, JSON.stringify(state.blankRows));
     } catch (_) {}
   }
 
@@ -912,7 +927,7 @@
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "현황")}</strong> ${c.sheet1_rows}건 · ${escapeHtml(c.sheet1_updated_at)}</span>` +
       `<span class="meta-item"><strong>센터 피벗(新)</strong> ${c.sheet2_rows}건 · ${escapeHtml(c.sheet2_updated_at)}</span>` +
-      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v20</span>`;
+      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v21</span>`;
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = `오늘 ${today}`;
     const doneChip = el.filterChips.querySelector('[data-filter="done"]');
@@ -1070,6 +1085,7 @@
       try {
         const data = await fetchFromAppsScript(scriptUrl);
         state.rows = Array.isArray(data.rows) ? data.rows : [];
+        state.blankRows = Array.isArray(data.blank_rows) ? data.blank_rows : [];
         const s1 = data.sheet1 || null;
         const s2 = data.sheet2 || {};
         const ts = data.updated_at || nowStamp();
