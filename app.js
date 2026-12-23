@@ -353,7 +353,7 @@
       const rowHtml = (size, it) => {
         const displayName = size === "40'" ? `40' ${it.label}` : it.label;
         const key = `${size}|${it.label}`;
-        return `<button class="remain-row-btn" type="button" data-remain-filter="${escapeHtml(key)}"><span class="remain-row-name">${escapeHtml(displayName)}</span><span class="remain-row-count"><strong>${it.remain}</strong> / ${it.total}</span></button>`;
+        return `<button class="remain-row-btn" type="button" data-remain-filter="${escapeHtml(key)}"><span class="remain-row-name">${escapeHtml(displayName)}</span><span class="remain-row-count"><strong>${it.remain}개</strong></span></button>`;
       };
       const sec20 = stats.items20.length > 0
         ? `<div class="remain-section"><div class="remain-sec-title">20' 일반</div>${stats.items20.map((it) => rowHtml("20'", it)).join("")}</div>`
@@ -374,8 +374,8 @@
     const stats = computeRemainStats();
     if (!stats.hasSheet1) return "당일 현황 시트 없음 (주말/공휴일)";
     const lines = [`[오늘 현황 남은 물량 ${stats.totRemain}/${stats.totAll}]`];
-    stats.items20.forEach((it) => lines.push(`${it.label} - ${it.remain}/${it.total}`));
-    stats.items40.forEach((it) => lines.push(`40' ${it.label} - ${it.remain}/${it.total}`));
+    stats.items20.forEach((it) => lines.push(`${it.label} - ${it.remain}개`));
+    stats.items40.forEach((it) => lines.push(`40' ${it.label} - ${it.remain}개`));
     if (stats.totRemain === 0) lines.push("전량 완료!");
     return lines.join("\n");
   }
