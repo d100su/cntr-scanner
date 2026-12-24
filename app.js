@@ -7,6 +7,7 @@
   const STORAGE_CACHE = "cntr_pwa_rows_v1";
   const STORAGE_BLANK = "cntr_pwa_blank_rows_v1";
   const STORAGE_RECENT = "cntr_pwa_recent_v1";
+  const STORAGE_TODAY_SEARCH = "cntr_pwa_today_search_v1";
   const STORAGE_WORK = "cntr_pwa_work_status_v1";
   const STORAGE_WORK_META = "cntr_pwa_work_meta_v1";
   const STORAGE_QUARTER = "cntr_pwa_last_quarter_v1";
@@ -26,6 +27,9 @@
     rows: [],
     blankRows: [],
     recent: [],
+    todaySearch: [],
+    todaySearchDate: "",
+    historyTab: "recent",
     workStatus: {},
     workMeta: {},
     filter: "all",
@@ -256,6 +260,18 @@
       if (Array.isArray(brows)) state.blankRows = brows;
       const rec = JSON.parse(localStorage.getItem(STORAGE_RECENT) || "null");
       if (Array.isArray(rec)) state.recent = rec;
+      const td = JSON.parse(localStorage.getItem(STORAGE_TODAY_SEARCH) || "null");
+      const todayKey = todayYmdKst();
+      if (td && td.date === todayKey && Array.isArray(td.items)) {
+        state.todaySearchDate = todayKey;
+        state.todaySearch = td.items;
+      } else {
+        state.todaySearchDate = todayKey;
+        state.todaySearch = [];
+        try {
+          localStorage.setItem(STORAGE_TODAY_SEARCH, JSON.stringify({ date: todayKey, items: [] }));
+        } catch (_) {}
+      }
       const ws = JSON.parse(localStorage.getItem(STORAGE_WORK) || "null");
       if (ws && typeof ws === "object") state.workStatus = ws;
       const wm = JSON.parse(localStorage.getItem(STORAGE_WORK_META) || "null");
@@ -266,19 +282,51 @@
     el.sheet2Input.value = state.cfg.sheet2_url || DEFAULT_SHEET2_URL;
   }
 
+  function ensureTodaySearchFresh() {
+    const todayKey = todayYmdKst();
+    if (!todayKey) return false;
+    if (state.todaySearchDate !== todayKey) {
+      state.todaySearchDate = todayKey;
+      state.todaySearch = [];
+      try {
+        localStorage.setItem(STORAGE_TODAY_SEARCH, JSON.stringify({ date: todayKey, items: [] }));
+      } catch (_) {}
+      return true;
+    }
+    return false;
+  }
+
+  function saveTodaySearchStorage() {
+    try {
+      localStorage.setItem(
+        STORAGE_TODAY_SEARCH,
+        JSON.stringify({ date: state.todaySearchDate || todayYmdKst(), items: state.todaySearch })
+      );
+    } catch (_) {}
+  }
+
   function saveRecent(rowsMatched) {
     if (!rowsMatched || rowsMatched.length === 0) return;
+    ensureTodaySearchFresh();
     const today = todayMD();
     // Save top matched rows (up to 5 per search/scan), dedup by cntr
     const picks = rowsMatched.slice(0, 5);
     const seen = new Set(picks.map((r) => r[0]));
-    const next = picks.map((r) => [...r, nowStamp(), r[2] === today]).concat(
+    const stamped = picks.map((r) => [...r, nowStamp(), r[2] === today]);
+    const next = stamped.concat(
       state.recent.filter((it) => !seen.has(it[0]))
     ).slice(0, 20);
     state.recent = next;
     try {
       localStorage.setItem(STORAGE_RECENT, JSON.stringify(state.recent));
     } catch (_) {}
+
+    // Accumulate ALL unique searches for today (resets at 00:00 KST)
+    const todayNext = stamped.concat(
+      state.todaySearch.filter((it) => !seen.has(it[0]))
+    );
+    state.todaySearch = todayNext;
+    saveTodaySearchStorage();
   }
 
   function saveWork() {
@@ -724,6 +772,7 @@
   }
 
   function clearRecent() {
+    if (state.historyTab === "today") return; // 오늘 검색은 00시 자동 초기화만 허용
     state.recent = [];
     try {
       localStorage.removeItem(STORAGE_RECENT);
@@ -732,6 +781,7 @@
   }
 
   function removeRecentItem(cntr) {
+    if (state.historyTab === "today") return; // 오늘 검색은 개별 삭제 불가
     state.recent = state.recent.filter((it) => it[0] !== cntr);
     try {
       localStorage.setItem(STORAGE_RECENT, JSON.stringify(state.recent));
@@ -927,7 +977,7 @@
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "현황")}</strong> ${c.sheet1_rows}건 · ${escapeHtml(c.sheet1_updated_at)}</span>` +
       `<span class="meta-item"><strong>센터 피벗(新)</strong> ${c.sheet2_rows}건 · ${escapeHtml(c.sheet2_updated_at)}</span>` +
-      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v22</span>`;
+      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v23</span>`;
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = `오늘 ${today}`;
     const doneChip = el.filterChips.querySelector('[data-filter="done"]');
@@ -990,13 +1040,41 @@
     const isIdle = tokens.length === 0 && f === "all" && !wtF;
 
     if (isIdle) {
-      el.resultCount.innerHTML = `<strong>최근 검색</strong> ${state.recent.length}건`;
-      if (state.recent.length === 0) {
-        el.resultList.innerHTML = `<div class="empty">아직 최근 검색한 컨테이너가 없어요.<br>번호를 입력하거나 <strong>📷 촬영</strong> · <strong>🖼️ 앨범</strong>으로 조회해 보세요.</div>`;
-        return;
+      ensureTodaySearchFresh();
+      const isTodayTab = state.historyTab === "today";
+      const list = isTodayTab ? state.todaySearch : state.recent;
+      el.resultCount.innerHTML = isTodayTab
+        ? `<strong>오늘 검색</strong> ${list.length}건 · 00시 초기화`
+        : `<strong>최근 검색</strong> ${list.length}건`;
+
+      const tabsHtml =
+        `<div class="history-toolbar">` +
+          `<div class="history-tabs" role="tablist" aria-label="검색 기록 탭">` +
+            `<button class="history-tab ${!isTodayTab ? "is-active" : ""}" type="button" role="tab" aria-selected="${!isTodayTab}" data-htab="recent">최근 검색<span class="ht-cnt">${state.recent.length}</span></button>` +
+            `<button class="history-tab ${isTodayTab ? "is-active" : ""}" type="button" role="tab" aria-selected="${isTodayTab}" data-htab="today">오늘 검색<span class="ht-cnt">${state.todaySearch.length}</span></button>` +
+          `</div>` +
+          (!isTodayTab && list.length > 0
+            ? `<button class="chip" type="button" id="clearRecentBtn">전체 지우기</button>`
+            : isTodayTab
+              ? `<span class="history-auto-badge">00시 자동 초기화</span>`
+              : ``) +
+        `</div>`;
+
+      if (list.length === 0) {
+        const emptyMsg = isTodayTab
+          ? `오늘 검색한 컨테이너가 아직 없어요.<br>중복 없이 하루 동안 누적되고 매일 <strong>00시</strong>에 초기화돼요.`
+          : `아직 최근 검색한 컨테이너가 없어요.<br>번호를 입력하거나 <strong>📷 촬영</strong> · <strong>🖼️ 앨범</strong>으로 조회해 보세요.`;
+        el.resultList.innerHTML = tabsHtml + `<div class="empty">${emptyMsg}</div>`;
+      } else {
+        el.resultList.innerHTML = tabsHtml + buildTableHtml(list, today, !isTodayTab);
       }
-      const clearBtnHtml = `<button class="chip" type="button" id="clearRecentBtn" style="align-self:flex-end;margin-bottom:4px;">전체 지우기</button>`;
-      el.resultList.innerHTML = clearBtnHtml + buildTableHtml(state.recent, today, true);
+
+      el.resultList.querySelectorAll("[data-htab]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.historyTab = btn.dataset.htab === "today" ? "today" : "recent";
+          renderResults();
+        });
+      });
       const clr = document.getElementById("clearRecentBtn");
       if (clr) clr.addEventListener("click", clearRecent);
       return;
@@ -1974,12 +2052,16 @@
       if (state.stream) closeCamera();
       return;
     }
+    if (ensureTodaySearchFresh()) renderResults();
     const refreshed = checkQuarterAutoRefresh();
     if (!refreshed) syncWorkStatusOnly();
   });
-  // 앱 켜져 있는 동안 30초마다 작업 완료 상태 공용 동기화
+  // 앱 켜져 있는 동안 30초마다 작업 완료 상태 공용 동기화 + 00시 자정 초기화 체크
   setInterval(() => {
-    if (!document.hidden) syncWorkStatusOnly();
+    if (!document.hidden) {
+      if (ensureTodaySearchFresh()) renderResults();
+      syncWorkStatusOnly();
+    }
   }, 30000);
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("./sw.js").catch(() => {});
