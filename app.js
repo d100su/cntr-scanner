@@ -10,6 +10,7 @@
   const STORAGE_TODAY_SEARCH = "cntr_pwa_today_search_v1";
   const STORAGE_WORK = "cntr_pwa_work_status_v1";
   const STORAGE_WORK_META = "cntr_pwa_work_meta_v1";
+  const STORAGE_PAST_DONE = "cntr_pwa_past_done_v1";
   const STORAGE_QUARTER = "cntr_pwa_last_quarter_v1";
   const STORAGE_DAY = "cntr_pwa_last_day_v1";
 
@@ -32,6 +33,7 @@
     historyTab: "recent",
     workStatus: {},
     workMeta: {},
+    pastDone: {},
     filter: "all",
     workTypeFilter: "",
     query: "",
@@ -276,6 +278,8 @@
       if (ws && typeof ws === "object") state.workStatus = ws;
       const wm = JSON.parse(localStorage.getItem(STORAGE_WORK_META) || "null");
       if (wm && typeof wm === "object") state.workMeta = wm;
+      const pd = JSON.parse(localStorage.getItem(STORAGE_PAST_DONE) || "null");
+      if (pd && typeof pd === "object") state.pastDone = pd;
     } catch (_) {}
     if (el.scriptUrlInput) el.scriptUrlInput.value = state.cfg.apps_script_url || DEFAULT_APPS_SCRIPT_URL;
     el.sheet1Input.value = state.cfg.sheet1_url || DEFAULT_SHEET1_URL;
@@ -351,14 +355,72 @@
     return null;
   }
 
+  // 2026~2027 한국 법정공휴일·대체공휴일 (YYYY-MM-DD)
+  const KR_HOLIDAYS = new Set([
+    // 2026
+    "2026-01-01", "2026-02-16", "2026-02-17", "2026-02-18",
+    "2026-03-01", "2026-03-02", "2026-05-05", "2026-05-24", "2026-05-25",
+    "2026-06-06", "2026-08-15", "2026-08-17",
+    "2026-09-24", "2026-09-25", "2026-09-26",
+    "2026-10-03", "2026-10-05", "2026-10-09", "2026-12-25",
+    // 2027
+    "2027-01-01", "2027-02-06", "2027-02-07", "2027-02-08", "2027-02-09",
+    "2027-03-01", "2027-05-05", "2027-05-13", "2027-06-06",
+    "2027-08-15", "2027-08-16",
+    "2027-09-14", "2027-09-15", "2027-09-16",
+    "2027-10-03", "2027-10-04", "2027-10-09", "2027-10-11", "2027-12-25",
+  ]);
+
+  function getUrgentDateSet() {
+    const out = new Set();
+    const ymd = todayYmdKst();
+    if (!ymd) return out;
+    const [y, m, d] = ymd.split("-").map(Number);
+    const base = new Date(Date.UTC(y, m - 1, d));
+    const pad2 = (n) => String(n).padStart(2, "0");
+    const isOff = (dt) => {
+      const wd = dt.getUTCDay();
+      const key = `${dt.getUTCFullYear()}-${pad2(dt.getUTCMonth() + 1)}-${pad2(dt.getUTCDate())}`;
+      return wd === 0 || wd === 6 || KR_HOLIDAYS.has(key);
+    };
+    const mmdd = (dt) => `${pad2(dt.getUTCMonth() + 1)}/${pad2(dt.getUTCDate())}`;
+    // 1) 오늘부터 최대 14일 안에 있는 가장 가까운 주말/공휴일 연휴 1개 덩어리만 포함
+    let inStretch = false;
+    for (let i = 1; i <= 14; i++) {
+      const dt = new Date(base.getTime() + i * 86400000);
+      if (isOff(dt)) {
+        out.add(mmdd(dt));
+        inStretch = true;
+      } else if (inStretch) {
+        break;
+      }
+    }
+    return out;
+  }
+
+  function applyPastDoneList(arr) {
+    if (!Array.isArray(arr)) return false;
+    const next = {};
+    arr.forEach((c) => {
+      const k = String(c || "").trim().toUpperCase();
+      if (k) next[k] = true;
+    });
+    const prevKey = JSON.stringify(state.pastDone || {});
+    const nextKey = JSON.stringify(next);
+    state.pastDone = next;
+    try { localStorage.setItem(STORAGE_PAST_DONE, nextKey); } catch (_) {}
+    return prevKey !== nextKey;
+  }
+
   function isDone(cntr, rowSnapshot) {
     const manual = state.workStatus[cntr];
     if (manual === "done") return true;
     if (manual === "todo") return false;
-    // 오늘 현황 시트(C열 색)를 단일 기준으로 사용해 풀리스트 중복 줄에도 똑같이 반영
+    // 오늘 현황 시트(C열 색) 또는 최근 5일 현황 시트(pastDone)를 단일 기준으로 사용
     const statusRow = findStatusRowByCntr(cntr);
     if (statusRow && Number(statusRow[8]) === 1) return true;
     if (rowSnapshot && Number(rowSnapshot[6]) === 1 && Number(rowSnapshot[8]) === 1) return true;
+    if (state.pastDone && state.pastDone[cntr]) return true;
     return false;
   }
 
@@ -748,7 +810,7 @@
     const statusRow = findStatusRowByCntr(cntr);
     const row = statusRow || rowSnapshot || findRowByCntr(cntr);
     const nextDone = !isDone(cntr, row);
-    const sheetColored = Boolean(statusRow && Number(statusRow[8]) === 1);
+    const sheetColored = Boolean((statusRow && Number(statusRow[8]) === 1) || (state.pastDone && state.pastDone[cntr]));
     if (nextDone) {
       if (sheetColored) {
         delete state.workStatus[cntr];
@@ -977,9 +1039,9 @@
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "현황")}</strong> ${c.sheet1_rows}건 · ${escapeHtml(c.sheet1_updated_at)}</span>` +
       `<span class="meta-item"><strong>센터 피벗(新)</strong> ${c.sheet2_rows}건 · ${escapeHtml(c.sheet2_updated_at)}</span>` +
-      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v24</span>`;
+      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v25</span>`;
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
-    if (todayChip) todayChip.textContent = `오늘 ${today}`;
+    if (todayChip) todayChip.textContent = "당일&긴급";
     const doneChip = el.filterChips.querySelector('[data-filter="done"]');
     if (doneChip) doneChip.textContent = doneCnt > 0 ? `완료 ${doneCnt}` : "완료";
     renderWorkSummary();
@@ -994,15 +1056,17 @@
       ? `<colgroup><col style="width:27%"><col style="width:10%"><col style="width:13%"><col style="width:11%"><col style="width:15%"><col style="width:16%"><col style="width:8%"></colgroup>`
       : `<colgroup><col style="width:29%"><col style="width:11%"><col style="width:14%"><col style="width:12%"><col style="width:17%"><col style="width:17%"></colgroup>`;
     const delHead = showDelete ? `<th></th>` : "";
+    const urgentSet = getUrgentDateSet();
     const body = listRows.map((r) => {
       const [cntr, line, shipDate, yard, source, rowNum] = r;
       const rawWt = r[7] ? String(r[7]).trim() : "";
       const workType = /^\d{2}\/\d{2} \d{2}:\d{2}$/.test(rawWt) ? "" : rawWt;
       const isToday = shipDate === today;
+      const isUrgent = !isToday && urgentSet.has(shipDate);
       const done = isDone(cntr, r);
-      const dateCls = isToday ? "date-tag is-today" : "date-tag";
+      const dateCls = isToday ? "date-tag is-today" : isUrgent ? "date-tag is-urgent" : "date-tag";
       const srcShort = `${source}${rowNum ? ` (${rowNum}행)` : ""}`;
-      const plain = `${cntr} | ${line || "(공란)"} | ${isToday ? "🟡 " : ""}${shipDate || "-"} | ${yard || "-"} | ${workType || "-"} | ${done ? "완" : "미작업"} | ${srcShort}`;
+      const plain = `${cntr} | ${line || "(공란)"} | ${isToday ? "🟡 " : isUrgent ? "🔴 " : ""}${shipDate || "-"} | ${yard || "-"} | ${workType || "-"} | ${done ? "완" : "미작업"} | ${srcShort}`;
       const delCell = showDelete
         ? `<td><button class="row-del-btn" type="button" data-del="${escapeHtml(cntr)}" aria-label="${escapeHtml(cntr)} 삭제">×</button></td>`
         : "";
@@ -1093,6 +1157,7 @@
       if (extras.length > 0) sourcePool = [...sourcePool, ...extras];
     }
 
+    const urgentSet = getUrgentDateSet();
     const out = [];
     for (let i = 0; i < sourcePool.length; i++) {
       const r = sourcePool[i];
@@ -1109,7 +1174,7 @@
           if (rwt !== wtF) continue;
         }
       }
-      if (f === "today" && shipDate !== today) continue;
+      if (f === "today" && shipDate !== today && !urgentSet.has(shipDate)) continue;
       if (f === "done" && !isDone(cntr, r)) continue;
       if (f === "todo" && isDone(cntr, r)) continue;
       if ((f === "광양" || f === "부산" || f === "북항") && yard !== f) continue;
@@ -1184,6 +1249,9 @@
         state.cfg.sheet2_updated_at = ts;
         if (data.work_status) {
           applyRemoteWorkStatus(data.work_status);
+        }
+        if (Array.isArray(data.past_done)) {
+          applyPastDoneList(data.past_done);
         }
         saveLocal();
         renderMeta();
@@ -1886,6 +1954,9 @@
           }
         }
 
+        if (Array.isArray(data.past_done) && applyPastDoneList(data.past_done)) {
+          workChanged = true;
+        }
         if (changed > 0 || workChanged) {
           state.rows = nextRows;
           saveLocal();
