@@ -1039,7 +1039,7 @@
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "현황")}</strong> ${c.sheet1_rows}건 · ${escapeHtml(c.sheet1_updated_at)}</span>` +
       `<span class="meta-item"><strong>센터 피벗(新)</strong> ${c.sheet2_rows}건 · ${escapeHtml(c.sheet2_updated_at)}</span>` +
-      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v25</span>`;
+      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v26</span>`;
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = "당일&긴급";
     const doneChip = el.filterChips.querySelector('[data-filter="done"]');
@@ -1065,7 +1065,8 @@
       const isUrgent = !isToday && urgentSet.has(shipDate);
       const done = isDone(cntr, r);
       const dateCls = isToday ? "date-tag is-today" : isUrgent ? "date-tag is-urgent" : "date-tag";
-      const srcShort = `${source}${rowNum ? ` (${rowNum}행)` : ""}`;
+      const isPivotX = Number(r[6]) !== 1 && String(r[9] || "").toUpperCase() === "X";
+      const srcShort = `${source}${rowNum ? ` (${rowNum}행)` : ""}${isPivotX ? " · X" : ""}`;
       const plain = `${cntr} | ${line || "(공란)"} | ${isToday ? "🟡 " : isUrgent ? "🔴 " : ""}${shipDate || "-"} | ${yard || "-"} | ${workType || "-"} | ${done ? "완" : "미작업"} | ${srcShort}`;
       const delCell = showDelete
         ? `<td><button class="row-del-btn" type="button" data-del="${escapeHtml(cntr)}" aria-label="${escapeHtml(cntr)} 삭제">×</button></td>`
@@ -1158,6 +1159,7 @@
     }
 
     const urgentSet = getUrgentDateSet();
+    const hasPivotXCol = state.rows.some((x) => Number(x[6]) !== 1 && x.length >= 10);
     const out = [];
     for (let i = 0; i < sourcePool.length; i++) {
       const r = sourcePool[i];
@@ -1174,7 +1176,12 @@
           if (rwt !== wtF) continue;
         }
       }
-      if (f === "today" && shipDate !== today && !urgentSet.has(shipDate)) continue;
+      if (f === "today") {
+        const isMatchDate = shipDate === today || urgentSet.has(shipDate);
+        if (!isMatchDate) continue;
+        // 풀리스트(센터 피벗(新))에서 가져올 때는 컨테이너 왼쪽 셀에 X 표시된 것만 포함
+        if (Number(r[6]) !== 1 && hasPivotXCol && String(r[9] || "").toUpperCase() !== "X") continue;
+      }
       if (f === "done" && !isDone(cntr, r)) continue;
       if (f === "todo" && isDone(cntr, r)) continue;
       if ((f === "광양" || f === "부산" || f === "북항") && yard !== f) continue;
@@ -1189,7 +1196,9 @@
     const limit = state.query.trim() ? 150 : 80;
     const shown = out.slice(0, limit);
     const suffix = out.length > shown.length ? ` (상위 ${shown.length}건)` : "";
-    el.resultCount.innerHTML = `<strong>${out.length}</strong>건${suffix}`;
+    el.resultCount.innerHTML = (f === "today" && !hasPivotXCol && state.rows.length > 0)
+      ? `<strong>${out.length}</strong>건${suffix} <span style="color:#92400e;font-size:12px;">(풀리스트 X 필터: Code.gs 업데이트 필요)</span>`
+      : `<strong>${out.length}</strong>건${suffix}`;
 
     if (out.length === 0) {
       const emptyMsg = f === "done"
