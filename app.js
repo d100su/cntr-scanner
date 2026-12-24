@@ -1039,7 +1039,7 @@
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "현황")}</strong> ${c.sheet1_rows}건 · ${escapeHtml(c.sheet1_updated_at)}</span>` +
       `<span class="meta-item"><strong>센터 피벗(新)</strong> ${c.sheet2_rows}건 · ${escapeHtml(c.sheet2_updated_at)}</span>` +
-      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v26</span>`;
+      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v27</span>`;
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = "당일&긴급";
     const doneChip = el.filterChips.querySelector('[data-filter="done"]');
@@ -2165,33 +2165,107 @@
   if (el.snapNowBtn) el.snapNowBtn.addEventListener("click", snapNowAndOcr);
   el.closeCameraBtn.addEventListener("click", closeCamera);
 
+  function loadImageFromFile(file) {
+    return new Promise((resolve, reject) => {
+      const objUrl = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => resolve({ img, objUrl });
+      img.onerror = () => {
+        URL.revokeObjectURL(objUrl);
+        reject(new Error("사진을 열지 못했어요."));
+      };
+      img.src = objUrl;
+    });
+  }
+
   async function handleImageFile(e) {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const rawFiles = Array.from(e.target.files || []);
+    if (rawFiles.length === 0) return;
+    const MAX_ALBUM_FILES = 6;
+    const truncated = rawFiles.length > MAX_ALBUM_FILES;
+    const files = rawFiles.slice(0, MAX_ALBUM_FILES);
+    e.target.value = "";
     stopAutoScan();
-    if (el.scannerTitle) el.scannerTitle.textContent = "컨테이너 번호 인식";
-    el.scannerModal.classList.add("open");
-    el.scannerStatus.textContent = "사진 불러오는 중...";
-    const objUrl = URL.createObjectURL(file);
-    if (el.previewImage) el.previewImage.src = objUrl;
-    const img = new Image();
-    img.onload = async () => {
+
+    if (files.length === 1) {
+      if (el.scannerTitle) el.scannerTitle.textContent = "컨테이너 번호 인식";
+      el.scannerModal.classList.add("open");
+      el.scannerStatus.textContent = "사진 불러오는 중...";
+      let objUrl = "";
       try {
-        const res = await runMultiPassOcr(img, "full");
+        const loaded = await loadImageFromFile(files[0]);
+        objUrl = loaded.objUrl;
+        if (el.previewImage) el.previewImage.src = objUrl;
+        const res = await runMultiPassOcr(loaded.img, "full");
         applyDetectedResult(res);
       } catch (err) {
         el.scannerStatus.textContent = err.message || "인식 실패";
       } finally {
-        URL.revokeObjectURL(objUrl);
-        e.target.value = "";
+        if (objUrl) URL.revokeObjectURL(objUrl);
       }
-    };
-    img.onerror = () => {
-      el.scannerStatus.textContent = "사진을 열지 못했어요.";
-      URL.revokeObjectURL(objUrl);
-      e.target.value = "";
-    };
-    img.src = objUrl;
+      return;
+    }
+
+    if (truncated) showToast("최대 6장까지만 선택돼요 (앞 6장 인식)");
+    if (el.scannerTitle) el.scannerTitle.textContent = `앨범 여러 장 인식 (${files.length}장)`;
+    el.scannerModal.classList.add("open");
+    const perPhoto = [];
+    const seen = new Set();
+    const allCands = [];
+    let usedGemini = false;
+    let anyCorrected = false;
+
+    for (let i = 0; i < files.length; i++) {
+      let objUrl = "";
+      el.scannerStatus.textContent = `사진 ${i + 1} / ${files.length}장 인식 중...`;
+      try {
+        const loaded = await loadImageFromFile(files[i]);
+        objUrl = loaded.objUrl;
+        if (el.previewImage) el.previewImage.src = objUrl;
+        const res = await runMultiPassOcr(loaded.img, "full");
+        const cands = res && Array.isArray(res.cands) ? res.cands : [];
+        if (res && res.engine === "gemini") usedGemini = true;
+        if (res && res.corrected) anyCorrected = true;
+        perPhoto.push({ idx: i + 1, cands });
+        cands.forEach((c) => {
+          if (!seen.has(c)) {
+            seen.add(c);
+            allCands.push(c);
+          }
+        });
+      } catch (_) {
+        perPhoto.push({ idx: i + 1, cands: [], error: true });
+      } finally {
+        if (objUrl) URL.revokeObjectURL(objUrl);
+      }
+    }
+
+    if (allCands.length === 0) {
+      el.scannerStatus.textContent = `${files.length}장에서 컨테이너 번호를 못 찾았어요. 더 가까이·수평으로 찍은 사진으로 다시 시도해 주세요.`;
+      return;
+    }
+
+    closeCamera();
+    state.query = allCands.join(" ");
+    el.searchInput.value = state.query;
+    el.clearBtn.classList.add("show");
+    el.ocrDetected.classList.add("show");
+    const engineBadge = usedGemini
+      ? `<span style="color:#1D4ED8;font-weight:700;">✨ AI 인식</span> `
+      : "";
+    const corrBadge = anyCorrected
+      ? `<span style="color:#92400e;font-weight:700;">시트 자동 보정됨</span> `
+      : "";
+    const breakdown = perPhoto.map((p) => {
+      if (p.error) return `${p.idx}번: 열기 실패`;
+      if (p.cands.length === 0) return `${p.idx}번: 미인식`;
+      return `${p.idx}번: <strong>${p.cands.map((c) => escapeHtml(c)).join(", ")}</strong>`;
+    }).join(" · ");
+    el.ocrDetected.innerHTML =
+      `<span>인식됨(${files.length}장):</span> ${engineBadge}${corrBadge}${breakdown}`;
+    renderResults(true);
+    scheduleLiveSearchCheck(allCands.join(" "));
+    showToast(`${files.length}장에서 ${allCands.length}개 번호 인식 완료`);
   }
 
   el.cameraFileInput.addEventListener("change", handleImageFile);
