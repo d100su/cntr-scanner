@@ -977,7 +977,7 @@
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "현황")}</strong> ${c.sheet1_rows}건 · ${escapeHtml(c.sheet1_updated_at)}</span>` +
       `<span class="meta-item"><strong>센터 피벗(新)</strong> ${c.sheet2_rows}건 · ${escapeHtml(c.sheet2_updated_at)}</span>` +
-      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v23</span>`;
+      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v24</span>`;
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = `오늘 ${today}`;
     const doneChip = el.filterChips.querySelector('[data-filter="done"]');
@@ -1818,6 +1818,92 @@
     return bestResult;
   }
 
+  let liveSearchTimer = null;
+  let liveSearchAbort = null;
+
+  function rowSig(r) {
+    return [r[0], r[1], r[2], r[3], r[4], r[6], r[7] || "", r[8] || 0].join("|");
+  }
+
+  function scheduleLiveSearchCheck(queryStr) {
+    const scriptUrl = (state.cfg.apps_script_url || "").trim();
+    if (!scriptUrl) return;
+    const tokens = parseQueries(queryStr);
+    if (tokens.length === 0) return;
+
+    if (liveSearchTimer) clearTimeout(liveSearchTimer);
+    if (liveSearchAbort) {
+      try { liveSearchAbort.abort(); } catch (_) {}
+      liveSearchAbort = null;
+    }
+
+    liveSearchTimer = setTimeout(async () => {
+      const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+      liveSearchAbort = ctrl;
+      try {
+        const url = `${scriptUrl}?mode=search&q=${encodeURIComponent(tokens.join(","))}&t=${Date.now()}`;
+        const res = await fetch(url, { cache: "no-store", signal: ctrl ? ctrl.signal : undefined });
+        if (!res.ok) return;
+        const data = await res.json();
+        // Gracefully ignore when old Code.gs without mode=search is deployed
+        if (!data || !data.ok || data.mode !== "search" || !Array.isArray(data.rows)) return;
+
+        let changed = 0;
+        const liveByKey = new Map();
+        data.rows.forEach((r) => {
+          const key = `${r[0]}|${r[4]}`;
+          liveByKey.set(key, r);
+        });
+
+        const existingKeys = new Set();
+        const nextRows = state.rows.map((r) => {
+          const key = `${r[0]}|${r[4]}`;
+          existingKeys.add(key);
+          if (liveByKey.has(key)) {
+            const fresh = liveByKey.get(key);
+            if (rowSig(r) !== rowSig(fresh)) {
+              changed += 1;
+              return fresh;
+            }
+          }
+          return r;
+        });
+        liveByKey.forEach((fresh, key) => {
+          if (!existingKeys.has(key)) {
+            nextRows.push(fresh);
+            changed += 1;
+          }
+        });
+
+        let workChanged = false;
+        if (data.work_status && typeof data.work_status === "object") {
+          const prevJson = JSON.stringify(state.workStatus || {});
+          const nextJson = JSON.stringify(data.work_status);
+          if (prevJson !== nextJson) {
+            state.workStatus = data.work_status;
+            saveWork();
+            workChanged = true;
+          }
+        }
+
+        if (changed > 0 || workChanged) {
+          state.rows = nextRows;
+          saveLocal();
+          renderMeta();
+          // Re-render only if user is still viewing the same query
+          if (parseQueries(state.query).join(",") === tokens.join(",")) {
+            renderResults(false);
+            if (changed > 0) showToast(`🔄 실시간 변경 ${changed}건 반영`);
+          }
+        }
+      } catch (_) {
+        // Silent background check
+      } finally {
+        if (liveSearchAbort === ctrl) liveSearchAbort = null;
+      }
+    }, 250);
+  }
+
   function applyDetectedResult(res) {
     const cands = res && res.cands ? res.cands : [];
     if (cands.length === 0) {
@@ -1841,6 +1927,7 @@
       cands.map((c) => `<strong>${escapeHtml(c)}</strong>`).join(" · ") +
       ` <span style="color:var(--quiet)">(다르면 위에서 바로 수정)</span>`;
     renderResults(true);
+    scheduleLiveSearchCheck(cands.join(" "));
     showToast(`${cands.length}개 번호 인식 완료`);
   }
 
@@ -1868,6 +1955,7 @@
     el.ocrDetected.classList.remove("show");
     el.searchInput.blur();
     renderResults(true);
+    scheduleLiveSearchCheck(state.query);
   }
 
   el.searchBtn.addEventListener("click", triggerManualSearch);
