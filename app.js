@@ -927,7 +927,7 @@
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "현황")}</strong> ${c.sheet1_rows}건 · ${escapeHtml(c.sheet1_updated_at)}</span>` +
       `<span class="meta-item"><strong>센터 피벗(新)</strong> ${c.sheet2_rows}건 · ${escapeHtml(c.sheet2_updated_at)}</span>` +
-      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v21</span>`;
+      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v22</span>`;
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = `오늘 ${today}`;
     const doneChip = el.filterChips.querySelector('[data-filter="done"]');
@@ -1381,8 +1381,8 @@
   async function runAutoScanTick() {
     if (!state.stream || autoScanBusy || !el.liveVideo || el.liveVideo.readyState < 2) return;
     const { sharp, motion } = measureFrameSharpnessAndMotion(el.liveVideo);
-    const isStable = motion < 14;
-    const isSharp = sharp >= 18;
+    const isStable = motion < 18;
+    const isSharp = sharp >= 14;
     if (el.guideFrame) {
       el.guideFrame.classList.toggle("is-sharp", isStable && isSharp);
     }
@@ -1397,8 +1397,8 @@
     try {
       const { set } = getKnownSetAndList();
       const nowMs = Date.now();
-      // Prefer fast Gemini Flash AI OCR on live frames (2.2s cooldown so we don't spam quota)
-      if ((state.cfg.apps_script_url || "").trim() && nowMs - lastLiveAiAt >= 2200) {
+      // Prefer fast Gemini Flash AI OCR on live frames (1.2s cooldown for faster field scanning)
+      if ((state.cfg.apps_script_url || "").trim() && nowMs - lastLiveAiAt >= 1200) {
         lastLiveAiAt = nowMs;
         el.scannerStatus.textContent = "✨ AI 자동 인식 중...";
         const aiRes = await runGeminiOcr(el.liveVideo, "guide");
@@ -1481,7 +1481,7 @@
       el.scannerStatus.textContent = "번호를 틀에 대면 자동으로 인식해요";
       // Warm up OCR worker in background
       ensureOcrWorker().catch(() => {});
-      autoScanTimer = setInterval(runAutoScanTick, 480);
+      autoScanTimer = setInterval(runAutoScanTick, 320);
     } catch (_) {
       closeCamera();
       showToast("카메라 권한을 허용해 주세요 (안 되면 📷 촬영 사용)");
@@ -1499,7 +1499,7 @@
       const res = await runMultiPassOcr(el.liveVideo, "guide");
       applyDetectedResult(res);
       if (res && res.cands && res.cands.length === 0 && state.stream) {
-        autoScanTimer = setInterval(runAutoScanTick, 480);
+        autoScanTimer = setInterval(runAutoScanTick, 320);
       }
     } catch (err) {
       el.scannerStatus.textContent = err.message || "인식 실패";
@@ -1641,8 +1641,8 @@
       ch = Math.floor(sh * 0.56);
     }
 
-    const maxSide = cropMode === "guide" ? 768 : 880;
-    const quality = cropMode === "guide" ? 0.70 : 0.72;
+    const maxSide = cropMode === "guide" ? 640 : 768;
+    const quality = cropMode === "guide" ? 0.65 : 0.68;
     const scale = Math.min(1, maxSide / Math.max(cw, ch));
     const cv = document.createElement("canvas");
     cv.width = Math.max(320, Math.round(cw * scale));
