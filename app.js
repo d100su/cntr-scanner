@@ -1039,7 +1039,7 @@
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "현황")}</strong> ${c.sheet1_rows}건 · ${escapeHtml(c.sheet1_updated_at)}</span>` +
       `<span class="meta-item"><strong>센터 피벗(新)</strong> ${c.sheet2_rows}건 · ${escapeHtml(c.sheet2_updated_at)}</span>` +
-      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v27</span>`;
+      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v28</span>`;
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = "당일&긴급";
     const doneChip = el.filterChips.querySelector('[data-filter="done"]');
@@ -1604,9 +1604,31 @@
     }
   }
 
+  async function openCameraStreamWithFallback() {
+    const attempts = [
+      { video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false },
+      { video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
+      { video: { facingMode: "environment" }, audio: false },
+      { video: true, audio: false },
+    ];
+    let lastErr = null;
+    for (let i = 0; i < attempts.length; i++) {
+      try {
+        return await navigator.mediaDevices.getUserMedia(attempts[i]);
+      } catch (err) {
+        lastErr = err;
+        // Stop immediately on explicit permission denial
+        if (err && (err.name === "NotAllowedError" || err.name === "PermissionDeniedError")) {
+          throw err;
+        }
+      }
+    }
+    throw lastErr || new Error("camera_open_failed");
+  }
+
   async function startAutoScan() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      showToast("이 브라우저는 자동 스캔을 지원하지 않아요");
+      showToast(`이 브라우저는 자동 스캔 미지원 (${window.isSecureContext ? "API 없음" : "HTTPS 아님"})`);
       return;
     }
     stopAutoScan();
@@ -1614,15 +1636,12 @@
     el.scannerModal.classList.add("open", "is-live");
     el.scannerStatus.textContent = "카메라 여는 중...";
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: { ideal: "environment" },
-          width: { ideal: 1920 },
-          height: { ideal: 1080 },
-        },
-        audio: false,
-      });
+      const stream = await openCameraStreamWithFallback();
       state.stream = stream;
+      el.liveVideo.muted = true;
+      el.liveVideo.setAttribute("muted", "");
+      el.liveVideo.setAttribute("playsinline", "");
+      el.liveVideo.setAttribute("webkit-playsinline", "");
       el.liveVideo.srcObject = stream;
       await el.liveVideo.play();
       // Hint continuous autofocus if supported
@@ -1637,9 +1656,18 @@
       // Warm up OCR worker in background
       ensureOcrWorker().catch(() => {});
       autoScanTimer = setInterval(runAutoScanTick, 320);
-    } catch (_) {
+    } catch (err) {
       closeCamera();
-      showToast("카메라 권한을 허용해 주세요 (안 되면 📷 촬영 사용)");
+      const name = (err && err.name) ? err.name : "UnknownError";
+      if (name === "NotAllowedError" || name === "PermissionDeniedError") {
+        showToast("카메라 권한 차단됨 · 주소창 자물쇠에서 허용해 주세요");
+      } else if (name === "NotReadableError" || name === "TrackStartError") {
+        showToast("다른 앱이 카메라를 사용 중이에요 (📷 촬영은 가능)");
+      } else if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+        showToast("사용 가능한 카메라를 못 찾았어요 (📷 촬영은 가능)");
+      } else {
+        showToast(`자동 스캔 오류(${name}) · 📷 촬영 사용 가능`);
+      }
     }
   }
 
