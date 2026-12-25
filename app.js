@@ -14,6 +14,7 @@
   const STORAGE_PAST_DONE = "cntr_pwa_past_done_v1";
   const STORAGE_QUARTER = "cntr_pwa_last_quarter_v1";
   const STORAGE_DAY = "cntr_pwa_last_day_v1";
+  const STORAGE_CAM_ID = "cntr_pwa_preferred_cam_id_v1";
 
   const state = {
     cfg: {
@@ -58,6 +59,7 @@
     clearBtn: document.getElementById("clearBtn"),
     searchBtn: document.getElementById("searchBtn"),
     autoScanBtn: document.getElementById("autoScanBtn"),
+    switchCameraBtn: document.getElementById("switchCameraBtn"),
     cameraFileInput: document.getElementById("cameraFileInput"),
     albumFileInput: document.getElementById("albumFileInput"),
     ocrDetected: document.getElementById("ocrDetected"),
@@ -1040,7 +1042,7 @@
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "현황")}</strong> ${c.sheet1_rows}건 · ${escapeHtml(c.sheet1_updated_at)}</span>` +
       `<span class="meta-item"><strong>센터 피벗(新)</strong> ${c.sheet2_rows}건 · ${escapeHtml(c.sheet2_updated_at)}</span>` +
-      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v36</span>`;
+      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v37</span>`;
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = "당일&긴급";
     const doneChip = el.filterChips.querySelector('[data-filter="done"]');
@@ -1651,7 +1653,26 @@
     }
   }
 
-  async function openCameraStreamWithFallback() {
+  async function openCameraStreamWithFallback(overrideDeviceId) {
+    let savedId = "";
+    try { savedId = localStorage.getItem(STORAGE_CAM_ID) || ""; } catch (_) {}
+    const preferredId = String(overrideDeviceId || savedId || "").trim();
+    if (preferredId) {
+      try {
+        return await navigator.mediaDevices.getUserMedia({
+          video: { deviceId: { exact: preferredId } },
+          audio: false,
+        });
+      } catch (err) {
+        if (err && (err.name === "NotAllowedError" || err.name === "PermissionDeniedError")) {
+          throw err;
+        }
+        if (!overrideDeviceId) {
+          try { localStorage.removeItem(STORAGE_CAM_ID); } catch (_) {}
+        }
+      }
+    }
+
     const attempts = [
       // 1) 갤럭시 크롬/삼성 인터넷에서 후면 카메라 강제 지정 (exact)
       { video: { facingMode: { exact: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
@@ -2277,7 +2298,50 @@
     }
   });
 
+  async function switchCamera() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
+      showToast("이 브라우저는 카메라 전환을 지원하지 않아요");
+      return;
+    }
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const videos = devices.filter((d) => d.kind === "videoinput");
+      if (videos.length < 2) {
+        showToast("전환할 다른 카메라가 없어요");
+        return;
+      }
+      let activeId = "";
+      try {
+        const vt = state.stream && state.stream.getVideoTracks ? state.stream.getVideoTracks()[0] : null;
+        activeId = (vt && vt.getSettings && vt.getSettings().deviceId) || "";
+      } catch (_) {}
+      const curIdx = videos.findIndex((d) => d.deviceId === activeId);
+      const nextIdx = (curIdx >= 0 ? curIdx + 1 : 0) % videos.length;
+      const nextCam = videos[nextIdx];
+      try { localStorage.setItem(STORAGE_CAM_ID, nextCam.deviceId); } catch (_) {}
+
+      stopAutoScan();
+      el.scannerModal.classList.add("open", "is-live");
+      el.scannerStatus.textContent = `카메라 전환 중... (${nextIdx + 1}/${videos.length})`;
+      const stream = await openCameraStreamWithFallback(nextCam.deviceId);
+      state.stream = stream;
+      el.liveVideo.muted = true;
+      el.liveVideo.setAttribute("muted", "");
+      el.liveVideo.setAttribute("playsinline", "");
+      el.liveVideo.setAttribute("webkit-playsinline", "");
+      el.liveVideo.srcObject = stream;
+      await el.liveVideo.play();
+      lastLiveAiAt = 0;
+      autoScanTimer = setInterval(runAutoScanTick, 250);
+      const label = nextCam.label ? ` · ${nextCam.label.slice(0, 18)}` : "";
+      showToast(`카메라 전환됨 (${nextIdx + 1}/${videos.length}${label})`);
+    } catch (err) {
+      showToast(`카메라 전환 실패: ${(err && err.name) || "오류"}`);
+    }
+  }
+
   if (el.autoScanBtn) el.autoScanBtn.addEventListener("click", startAutoScan);
+  if (el.switchCameraBtn) el.switchCameraBtn.addEventListener("click", switchCamera);
   if (el.snapNowBtn) el.snapNowBtn.addEventListener("click", snapNowAndOcr);
   el.closeCameraBtn.addEventListener("click", closeCamera);
 

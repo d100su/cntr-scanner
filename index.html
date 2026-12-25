@@ -114,7 +114,10 @@
   <div class="scanner-modal" id="scannerModal" aria-modal="true" role="dialog">
     <div class="scanner-top">
       <span class="scanner-title" id="scannerTitle">컨테이너 번호 인식</span>
-      <button class="btn" id="closeCameraBtn" type="button">닫기</button>
+      <div class="scanner-top-actions">
+        <button class="btn" id="switchCameraBtn" type="button" hidden>🔄 전환</button>
+        <button class="btn" id="closeCameraBtn" type="button">닫기</button>
+      </div>
     </div>
     <div class="scanner-stage preview-stage">
       <video id="liveVideo" autoplay playsinline muted></video>

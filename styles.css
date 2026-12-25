@@ -839,6 +839,14 @@ body {
   height: 100%;
   object-fit: cover;
 }
+.scanner-top-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.scanner-modal.is-live #switchCameraBtn {
+  display: inline-flex;
+}
 .scanner-modal.is-live #liveVideo { display: block; }
 .scanner-modal.is-live #previewImage { display: none; }
 .scanner-modal .guide-frame,
