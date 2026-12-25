@@ -1,4 +1,4 @@
-const CACHE_NAME = "cntr-scanner-v30";
+const CACHE_NAME = "cntr-scanner-v31";
 const APP_SHELL = [
   "./",
   "./index.html",

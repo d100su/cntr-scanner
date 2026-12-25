@@ -1040,7 +1040,7 @@
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "현황")}</strong> ${c.sheet1_rows}건 · ${escapeHtml(c.sheet1_updated_at)}</span>` +
       `<span class="meta-item"><strong>센터 피벗(新)</strong> ${c.sheet2_rows}건 · ${escapeHtml(c.sheet2_updated_at)}</span>` +
-      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v30</span>`;
+      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v31</span>`;
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = "당일&긴급";
     const doneChip = el.filterChips.querySelector('[data-filter="done"]');
@@ -1556,8 +1556,14 @@
       // Prefer fast Cloudflare Worker AI OCR (첫 진입 즉시 + 0.4초 쿨다운)
       if ((DEFAULT_OCR_WORKER_URL || (state.cfg.apps_script_url || "").trim()) && nowMs - lastLiveAiAt >= 400) {
         lastLiveAiAt = nowMs;
-        el.scannerStatus.textContent = "⚡ 번호 읽는 중...";
+        const tLive = Date.now();
+        el.scannerStatus.textContent = "⚡ 번호 읽는 중... 0.0초";
+        const liveTicker = setInterval(() => {
+          if (!state.stream) { clearInterval(liveTicker); return; }
+          el.scannerStatus.textContent = `⚡ 번호 읽는 중... ${((Date.now() - tLive) / 1000).toFixed(1)}초`;
+        }, 150);
         const aiRes = await runGeminiOcr(el.liveVideo, "guide");
+        clearInterval(liveTicker);
         if (!state.stream) return;
         if (aiRes && aiRes.ok && aiRes.cands && aiRes.cands.length > 0) {
           if (aiRes.cands.some((x) => set.has(x)) || aiRes.cands.length > 0) {
@@ -1567,7 +1573,9 @@
             return;
           }
         }
-        el.scannerStatus.textContent = "다시 읽는 중... 조금만 가까이 대 주세요";
+        el.scannerStatus.textContent = aiRes && !aiRes.ok
+          ? `지연/오류: ${String(aiRes.error || "retry").slice(0, 32)}`
+          : "다시 읽는 중... 조금만 가까이 대 주세요";
         return;
       }
 
@@ -1848,9 +1856,13 @@
     if (!b64) return { ok: false, error: "encode_failed" };
 
     const targets = [];
-    // text/plain 사용으로 iOS Safari CORS preflight(OPTIONS) 왕복 완전 제거
-    if (workerUrl) targets.push({ url: workerUrl, ct: "text/plain;charset=utf-8", name: "cf", timeout: 6500 });
-    if (scriptUrl) targets.push({ url: scriptUrl, ct: "text/plain;charset=utf-8", name: "gas", timeout: 12000 });
+    // text/plain 사용으로 iOS Safari CORS preflight(OPTIONS) 왕복 제거
+    // Worker가 설정된 경우 느린 Apps Script(12~15초 먹통) 폴백 대신 빠른 재시도(5.2초)
+    if (workerUrl) {
+      targets.push({ url: workerUrl, ct: "text/plain;charset=utf-8", name: "cf", timeout: 5200 });
+    } else if (scriptUrl) {
+      targets.push({ url: scriptUrl, ct: "text/plain;charset=utf-8", name: "gas", timeout: 10000 });
+    }
 
     let lastErr = "network_error";
     for (let i = 0; i < targets.length; i++) {
