@@ -16,6 +16,7 @@
   --red-fg: #991B1B;
   --blue-bg: #DBEAFE;
   --blue-fg: #1E40AF;
+  --accent: #2563EB;
   --r-card: 20px;
   --r-in: 12px;
 }
@@ -358,7 +359,8 @@ body {
 .remain-sheet {
   width: 100%;
   max-width: 440px;
-  max-height: 82vh;
+  height: 76vh;
+  max-height: 640px;
   background: var(--card);
   color: var(--text);
   border-radius: 22px;
@@ -429,9 +431,14 @@ body {
   cursor: pointer;
 }
 .remain-tab.active {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: #fff;
+  background: var(--accent, #2563EB);
+  border-color: var(--accent, #2563EB);
+  color: #FFFFFF;
+}
+.remain-tab.active .rt-date,
+.remain-tab.active .rt-cnt {
+  color: #FFFFFF;
+  opacity: 0.95;
 }
 .remain-tab .rt-date {
   font-size: 10px;
