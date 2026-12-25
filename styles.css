@@ -856,10 +856,10 @@ body {
 }
 .guide-frame {
   position: absolute;
-  left: 8%;
-  right: 8%;
-  top: 34%;
-  height: 30%;
+  left: 3%;
+  right: 3%;
+  top: 24%;
+  height: 48%;
   border: 2.5px solid #FBBF24;
   border-radius: 12px;
   box-shadow: 0 0 0 2000px rgba(0, 0, 0, 0.42);
@@ -867,7 +867,7 @@ body {
 }
 .guide-label {
   position: absolute;
-  top: calc(34% - 28px);
+  top: calc(24% - 28px);
   left: 0;
   right: 0;
   text-align: center;

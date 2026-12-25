@@ -1040,7 +1040,7 @@
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "현황")}</strong> ${c.sheet1_rows}건 · ${escapeHtml(c.sheet1_updated_at)}</span>` +
       `<span class="meta-item"><strong>센터 피벗(新)</strong> ${c.sheet2_rows}건 · ${escapeHtml(c.sheet2_updated_at)}</span>` +
-      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v35</span>`;
+      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v36</span>`;
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = "당일&긴급";
     const doneChip = el.filterChips.querySelector('[data-filter="done"]');
@@ -1506,7 +1506,7 @@
     const vw = video.videoWidth || 0;
     const vh = video.videoHeight || 0;
     if (!vw || !vh) return { sharp: 0, motion: 999 };
-    ctx.drawImage(video, Math.floor(vw * 0.08), Math.floor(vh * 0.30), Math.floor(vw * 0.84), Math.floor(vh * 0.40), 0, 0, w, h);
+    ctx.drawImage(video, Math.floor(vw * 0.03), Math.floor(vh * 0.24), Math.floor(vw * 0.94), Math.floor(vh * 0.48), 0, 0, w, h);
     const d = ctx.getImageData(0, 0, w, h).data;
     const gray = new Uint8Array(w * h);
     for (let i = 0, p = 0; i < d.length; i += 4, p++) {
@@ -1601,15 +1601,15 @@
         const snapCv = document.createElement("canvas");
         const vw = el.liveVideo.videoWidth || 0;
         const vh = el.liveVideo.videoHeight || 0;
-        snapCv.width = Math.max(320, Math.floor(vw * 0.92));
-        snapCv.height = Math.max(200, Math.floor(vh * 0.56));
+        snapCv.width = Math.max(320, Math.floor(vw * 0.94));
+        snapCv.height = Math.max(200, Math.floor(vh * 0.48));
         if (vw > 0 && vh > 0) {
           snapCv.getContext("2d").drawImage(
             el.liveVideo,
-            Math.floor(vw * 0.04),
-            Math.floor(vh * 0.22),
-            Math.floor(vw * 0.92),
-            Math.floor(vh * 0.56),
+            Math.floor(vw * 0.03),
+            Math.floor(vh * 0.24),
+            Math.floor(vw * 0.94),
+            Math.floor(vh * 0.48),
             0, 0, snapCv.width, snapCv.height
           );
         }
@@ -1653,10 +1653,12 @@
 
   async function openCameraStreamWithFallback() {
     const attempts = [
-      { video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false },
+      // 1) 갤럭시 크롬/삼성 인터넷에서 후면 카메라 강제 지정 (exact)
+      { video: { facingMode: { exact: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
+      { video: { facingMode: { exact: "environment" } }, audio: false },
+      // 2) 일반 후면 지정
       { video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
       { video: { facingMode: "environment" }, audio: false },
-      { video: true, audio: false },
     ];
     let lastErr = null;
     for (let i = 0; i < attempts.length; i++) {
@@ -1670,7 +1672,29 @@
         }
       }
     }
-    throw lastErr || new Error("camera_open_failed");
+    // 3) enumerateDevices()로 후면 카메라 라벨(back/rear/environment/후면) 직접 탐색 후 deviceId로 오픈
+    try {
+      if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const videos = devices.filter((d) => d.kind === "videoinput");
+        const backCam = videos.find((d) => /back|rear|environment|후면/i.test(d.label || "")) ||
+          (videos.length > 1 ? videos[videos.length - 1] : null);
+        if (backCam && backCam.deviceId) {
+          return await navigator.mediaDevices.getUserMedia({
+            video: { deviceId: { exact: backCam.deviceId } },
+            audio: false,
+          });
+        }
+      }
+    } catch (err) {
+      lastErr = err;
+    }
+    // 4) 최후의 수단 (카메라 1개뿐인 기기 등)
+    try {
+      return await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+    } catch (err) {
+      throw err || lastErr;
+    }
   }
 
   async function startAutoScan() {
