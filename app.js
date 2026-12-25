@@ -1040,7 +1040,7 @@
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "현황")}</strong> ${c.sheet1_rows}건 · ${escapeHtml(c.sheet1_updated_at)}</span>` +
       `<span class="meta-item"><strong>센터 피벗(新)</strong> ${c.sheet2_rows}건 · ${escapeHtml(c.sheet2_updated_at)}</span>` +
-      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v29</span>`;
+      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v30</span>`;
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = "당일&긴급";
     const doneChip = el.filterChips.querySelector('[data-filter="done"]');
@@ -1537,15 +1537,15 @@
   async function runAutoScanTick() {
     if (!state.stream || autoScanBusy || !el.liveVideo || el.liveVideo.readyState < 2) return;
     const { sharp, motion } = measureFrameSharpnessAndMotion(el.liveVideo);
-    const isStable = motion < 18;
-    const isSharp = sharp >= 14;
+    const isStable = motion < 32;
+    const isSharp = sharp >= 8;
     if (el.guideFrame) {
       el.guideFrame.classList.toggle("is-sharp", isStable && isSharp);
     }
     if (!isStable || !isSharp) {
       el.scannerStatus.textContent = !isStable
-        ? "초점 맞추는 중... 잠깐 멈춰 주세요"
-        : "글자를 틀 안에 조금 더 가까이 맞춰 주세요";
+        ? "초점 맞추는 중..."
+        : "번호를 틀 안에 맞춰 주세요";
       return;
     }
 
@@ -1553,10 +1553,10 @@
     try {
       const { set } = getKnownSetAndList();
       const nowMs = Date.now();
-      // Prefer fast Gemini Flash AI OCR on live frames (1.2s cooldown for faster field scanning)
-      if ((state.cfg.apps_script_url || "").trim() && nowMs - lastLiveAiAt >= 1200) {
+      // Prefer fast Cloudflare Worker AI OCR (첫 진입 즉시 + 0.4초 쿨다운)
+      if ((DEFAULT_OCR_WORKER_URL || (state.cfg.apps_script_url || "").trim()) && nowMs - lastLiveAiAt >= 400) {
         lastLiveAiAt = nowMs;
-        el.scannerStatus.textContent = "✨ AI 자동 인식 중...";
+        el.scannerStatus.textContent = "⚡ 번호 읽는 중...";
         const aiRes = await runGeminiOcr(el.liveVideo, "guide");
         if (!state.stream) return;
         if (aiRes && aiRes.ok && aiRes.cands && aiRes.cands.length > 0) {
@@ -1567,12 +1567,11 @@
             return;
           }
         }
-        el.scannerStatus.textContent = "시트 번호 찾는 중... 조금 더 가까이 맞춰 주세요";
+        el.scannerStatus.textContent = "다시 읽는 중... 조금만 가까이 대 주세요";
         return;
       }
 
-      if ((state.cfg.apps_script_url || "").trim()) {
-        // Waiting for short AI cooldown instead of stalling on heavy local OCR
+      if (DEFAULT_OCR_WORKER_URL || (state.cfg.apps_script_url || "").trim()) {
         return;
       }
 
@@ -1653,10 +1652,13 @@
           await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] });
         }
       } catch (_) {}
-      el.scannerStatus.textContent = "번호를 틀에 대면 자동으로 인식해요";
-      // Warm up OCR worker in background
-      ensureOcrWorker().catch(() => {});
-      autoScanTimer = setInterval(runAutoScanTick, 320);
+      el.scannerStatus.textContent = "번호를 틀에 대면 바로 인식해요";
+      lastLiveAiAt = 0;
+      // AI 경로가 살아 있으면 무거운 Tesseract 백그라운드 다운로드 생략 (아이폰 CPU/통신 병목 제거)
+      if (!DEFAULT_OCR_WORKER_URL && !(state.cfg.apps_script_url || "").trim()) {
+        ensureOcrWorker().catch(() => {});
+      }
+      autoScanTimer = setInterval(runAutoScanTick, 200);
     } catch (err) {
       closeCamera();
       const name = (err && err.name) ? err.name : "UnknownError";
@@ -1683,7 +1685,7 @@
       const res = await runMultiPassOcr(el.liveVideo, "guide");
       applyDetectedResult(res);
       if (res && res.cands && res.cands.length === 0 && state.stream) {
-        autoScanTimer = setInterval(runAutoScanTick, 320);
+        autoScanTimer = setInterval(runAutoScanTick, 200);
       }
     } catch (err) {
       el.scannerStatus.textContent = err.message || "인식 실패";
@@ -1825,8 +1827,8 @@
       ch = Math.floor(sh * 0.56);
     }
 
-    const maxSide = cropMode === "guide" ? 480 : 640;
-    const quality = cropMode === "guide" ? 0.62 : 0.66;
+    const maxSide = cropMode === "guide" ? 512 : 768;
+    const quality = cropMode === "guide" ? 0.65 : 0.70;
     const scale = Math.min(1, maxSide / Math.max(cw, ch));
     const cv = document.createElement("canvas");
     cv.width = Math.max(320, Math.round(cw * scale));
@@ -1846,14 +1848,16 @@
     if (!b64) return { ok: false, error: "encode_failed" };
 
     const targets = [];
-    if (workerUrl) targets.push({ url: workerUrl, ct: "application/json", name: "cf-worker" });
-    if (scriptUrl) targets.push({ url: scriptUrl, ct: "text/plain;charset=utf-8", name: "apps-script" });
+    // text/plain 사용으로 iOS Safari CORS preflight(OPTIONS) 왕복 완전 제거
+    if (workerUrl) targets.push({ url: workerUrl, ct: "text/plain;charset=utf-8", name: "cf", timeout: 6500 });
+    if (scriptUrl) targets.push({ url: scriptUrl, ct: "text/plain;charset=utf-8", name: "gas", timeout: 12000 });
 
     let lastErr = "network_error";
     for (let i = 0; i < targets.length; i++) {
       const target = targets[i];
       const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
-      const timer = ctrl ? setTimeout(() => ctrl.abort(), 18000) : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), target.timeout) : null;
+      const tStart = Date.now();
       try {
         const res = await fetch(target.url, {
           method: "POST",
@@ -1865,15 +1869,17 @@
           }),
           signal: ctrl ? ctrl.signal : undefined,
         });
+        const elapsedSec = ((Date.now() - tStart) / 1000).toFixed(1);
         if (!res.ok) { lastErr = `${target.name} HTTP ${res.status}`; continue; }
         const data = await res.json();
         if (!data || !data.ok) { lastErr = (data && data.error) || "gemini_error"; continue; }
         const rawCands = Array.isArray(data.containers) ? data.containers : [];
+        const tag = `${elapsedSec}초·${target.name.toUpperCase()}`;
         if (rawCands.length === 0) {
-          return { ok: true, cands: [], corrected: false, engine: "gemini", model: data.model || "", snippet: data.raw || "" };
+          return { ok: true, cands: [], corrected: false, engine: "gemini", model: `${data.model || ""} (${tag})`, snippet: data.raw || "" };
         }
         const { matched, corrected } = matchAgainstSheet(rawCands, "");
-        return { ok: true, cands: matched, corrected, engine: "gemini", model: data.model || "", snippet: rawCands.join(" ") };
+        return { ok: true, cands: matched, corrected, engine: "gemini", model: `${data.model || ""} (${tag})`, snippet: rawCands.join(" ") };
       } catch (err) {
         lastErr = (err && err.message) || "network_error";
       } finally {
