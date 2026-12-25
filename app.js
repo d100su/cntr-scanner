@@ -1040,7 +1040,7 @@
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "현황")}</strong> ${c.sheet1_rows}건 · ${escapeHtml(c.sheet1_updated_at)}</span>` +
       `<span class="meta-item"><strong>센터 피벗(新)</strong> ${c.sheet2_rows}건 · ${escapeHtml(c.sheet2_updated_at)}</span>` +
-      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v31</span>`;
+      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v32</span>`;
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = "당일&긴급";
     const doneChip = el.filterChips.querySelector('[data-filter="done"]');
@@ -1553,48 +1553,25 @@
     try {
       const { set } = getKnownSetAndList();
       const nowMs = Date.now();
-      // Prefer fast Cloudflare Worker AI OCR (첫 진입 즉시 + 0.4초 쿨다운)
-      if ((DEFAULT_OCR_WORKER_URL || (state.cfg.apps_script_url || "").trim()) && nowMs - lastLiveAiAt >= 400) {
-        lastLiveAiAt = nowMs;
-        const tLive = Date.now();
-        el.scannerStatus.textContent = "⚡ 번호 읽는 중... 0.0초";
-        const liveTicker = setInterval(() => {
-          if (!state.stream) { clearInterval(liveTicker); return; }
-          el.scannerStatus.textContent = `⚡ 번호 읽는 중... ${((Date.now() - tLive) / 1000).toFixed(1)}초`;
-        }, 150);
-        const aiRes = await runGeminiOcr(el.liveVideo, "guide");
-        clearInterval(liveTicker);
-        if (!state.stream) return;
-        if (aiRes && aiRes.ok && aiRes.cands && aiRes.cands.length > 0) {
-          if (aiRes.cands.some((x) => set.has(x)) || aiRes.cands.length > 0) {
-            if (el.guideFrame) el.guideFrame.classList.add("is-hit");
-            try { navigator.vibrate?.(60); } catch (_) {}
-            applyDetectedResult(aiRes);
-            return;
-          }
-        }
-        el.scannerStatus.textContent = aiRes && !aiRes.ok
-          ? `지연/오류: ${String(aiRes.error || "retry").slice(0, 32)}`
-          : "다시 읽는 중... 조금만 가까이 대 주세요";
-        return;
-      }
+      const hasAi = Boolean(DEFAULT_OCR_WORKER_URL || (state.cfg.apps_script_url || "").trim());
 
-      if (DEFAULT_OCR_WORKER_URL || (state.cfg.apps_script_url || "").trim()) {
-        return;
-      }
-
+      // 1단계: 로컬 OCR로 먼저 컨테이너 번호 형식(ISO 6346: 영문 3~4자 + 숫자 4~7자) 포착
+      el.scannerStatus.textContent = "번호 형식 찾는 중... 틀 안에 맞춰 주세요";
       const worker = await ensureOcrWorker();
+      if (!state.stream) return;
       const mode = livePassFlip % 2 === 0 ? "contrast" : "inv";
       livePassFlip += 1;
-      el.scannerStatus.textContent = `자동 인식 중... (${mode === "contrast" ? "선명도" : "반전"})`;
       const cv = buildPreprocessedCanvas(el.liveVideo, mode, "guide");
       if (!cv || !state.stream) return;
       const { data } = await worker.recognize(cv);
       if (!state.stream) return;
+
       const { cands, compact, snippet } = extractContainerCandidates(data.text);
-      if (cands.length > 0 || compact.length >= 10) {
-        const { matched, corrected } = matchAgainstSheet(cands, compact);
-        // Auto-close immediately when a real sheet container number is matched!
+      const upperCompact = String(compact || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+
+      // 시트에 정확히 일치하는 번호면 AI 호출 없이 즉시 완료!
+      if (cands.length > 0 || upperCompact.length >= 10) {
+        const { matched, corrected } = matchAgainstSheet(cands, upperCompact);
         if (matched.some((x) => set.has(x))) {
           if (el.guideFrame) el.guideFrame.classList.add("is-hit");
           try { navigator.vibrate?.(60); } catch (_) {}
@@ -1602,9 +1579,71 @@
           return;
         }
       }
-      el.scannerStatus.textContent = snippet
-        ? `시트 번호 찾는 중... (${snippet.slice(0, 18)})`
-        : "자동 스캔 중... 시트에 있는 번호를 찾고 있어요";
+
+      // 네모 안 체크 숫자(1자)는 테두리 때문에 로컬이 놓칠 수 있어 영문 3~4자 + 숫자 4~7자면 포착!
+      const looksLikeCntr =
+        cands.length > 0 ||
+        /[A-Z]{3}[UJZ]\d{4,7}/.test(upperCompact) ||
+        /[A-Z]{4}\d{4,7}/.test(upperCompact);
+
+      if (!looksLikeCntr) {
+        el.scannerStatus.textContent = "번호 찾는 중... 틀 안에 맞춰 주세요";
+        return;
+      }
+
+      // 2단계: 포착 순간 그 1장을 즉시 고정(QR 스캐너 방식) — 이후 폰 내려도 백그라운드에서 AI 인식 완료!
+      if (hasAi && nowMs - lastLiveAiAt >= 2500) {
+        lastLiveAiAt = nowMs;
+        if (el.guideFrame) el.guideFrame.classList.add("is-hit");
+        try { navigator.vibrate?.(50); } catch (_) {}
+
+        // 움직이기 전에 현재 선명한 프레임을 캔버스에 즉시 캡처
+        const snapCv = document.createElement("canvas");
+        const vw = el.liveVideo.videoWidth || 0;
+        const vh = el.liveVideo.videoHeight || 0;
+        snapCv.width = Math.max(320, Math.floor(vw * 0.92));
+        snapCv.height = Math.max(200, Math.floor(vh * 0.56));
+        if (vw > 0 && vh > 0) {
+          snapCv.getContext("2d").drawImage(
+            el.liveVideo,
+            Math.floor(vw * 0.04),
+            Math.floor(vh * 0.22),
+            Math.floor(vw * 0.92),
+            Math.floor(vh * 0.56),
+            0, 0, snapCv.width, snapCv.height
+          );
+        }
+
+        // 화면 정지 (폰 내려도 방금 잡은 사진으로 AI가 끝까지 읽음)
+        try { el.liveVideo.pause(); } catch (_) {}
+
+        const tLive = Date.now();
+        el.scannerStatus.textContent = "📸 포착 완료! 폰 내리셔도 돼요 (0.0초)";
+        const liveTicker = setInterval(() => {
+          if (!state.stream) { clearInterval(liveTicker); return; }
+          el.scannerStatus.textContent = `📸 포착 완료! 폰 내리셔도 돼요 (${((Date.now() - tLive) / 1000).toFixed(1)}초)`;
+        }, 150);
+
+        const aiRes = await runGeminiOcr(vw > 0 ? snapCv : el.liveVideo, vw > 0 ? "full" : "guide");
+        clearInterval(liveTicker);
+        if (!state.stream) return;
+
+        if (aiRes && aiRes.ok && aiRes.cands && aiRes.cands.length > 0) {
+          try { navigator.vibrate?.(60); } catch (_) {}
+          applyDetectedResult(aiRes);
+          return;
+        }
+
+        // 실패 시 다시 실시간 스캔으로 자동 복귀
+        if (el.guideFrame) el.guideFrame.classList.remove("is-hit");
+        try { await el.liveVideo.play(); } catch (_) {}
+        el.scannerStatus.textContent = aiRes && !aiRes.ok
+          ? `다시 비춰 주세요 (${String(aiRes.error || "retry").slice(0, 22)})`
+          : "번호 확인 실패 — 다시 비춰 주세요";
+        return;
+      }
+
+      el.scannerStatus.textContent = "번호 포착됨! 잠시 유지해 주세요";
     } catch (_) {
       // keep scanning gently
     } finally {
@@ -1660,13 +1699,10 @@
           await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] });
         }
       } catch (_) {}
-      el.scannerStatus.textContent = "번호를 틀에 대면 바로 인식해요";
+      el.scannerStatus.textContent = "번호를 틀에 대면 포착 후 바로 인식해요";
       lastLiveAiAt = 0;
-      // AI 경로가 살아 있으면 무거운 Tesseract 백그라운드 다운로드 생략 (아이폰 CPU/통신 병목 제거)
-      if (!DEFAULT_OCR_WORKER_URL && !(state.cfg.apps_script_url || "").trim()) {
-        ensureOcrWorker().catch(() => {});
-      }
-      autoScanTimer = setInterval(runAutoScanTick, 200);
+      ensureOcrWorker().catch(() => {});
+      autoScanTimer = setInterval(runAutoScanTick, 250);
     } catch (err) {
       closeCamera();
       const name = (err && err.name) ? err.name : "UnknownError";
@@ -1859,7 +1895,7 @@
     // text/plain 사용으로 iOS Safari CORS preflight(OPTIONS) 왕복 제거
     // Worker가 설정된 경우 느린 Apps Script(12~15초 먹통) 폴백 대신 빠른 재시도(5.2초)
     if (workerUrl) {
-      targets.push({ url: workerUrl, ct: "text/plain;charset=utf-8", name: "cf", timeout: 5200 });
+      targets.push({ url: workerUrl, ct: "text/plain;charset=utf-8", name: "cf", timeout: 8000 });
     } else if (scriptUrl) {
       targets.push({ url: scriptUrl, ct: "text/plain;charset=utf-8", name: "gas", timeout: 10000 });
     }
