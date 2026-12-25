@@ -1,5 +1,6 @@
 (function () {
   const DEFAULT_APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbwGUS9km5agKuxf7wqOaDF8wL9hhoo7ppRb852fvsqTp6zwCSR5VmfmsgAxY3Pqul8/exec";
+  const DEFAULT_OCR_WORKER_URL = "https://cntr-ocr.ireru00.workers.dev";
   const DEFAULT_SHEET1_URL = "https://docs.google.com/spreadsheets/d/1HZSMrea5HEB8EWUNomgNykyTewDEV-LaTSm7nfvJ82M/edit";
   const DEFAULT_SHEET2_URL = "https://docs.google.com/spreadsheets/d/1X6apFsFeBQ2vKLSIKOLriN28QsXNbS7EqepaP27JKcw/edit";
 
@@ -1039,7 +1040,7 @@
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "현황")}</strong> ${c.sheet1_rows}건 · ${escapeHtml(c.sheet1_updated_at)}</span>` +
       `<span class="meta-item"><strong>센터 피벗(新)</strong> ${c.sheet2_rows}건 · ${escapeHtml(c.sheet2_updated_at)}</span>` +
-      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v28</span>`;
+      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v29</span>`;
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = "당일&긴급";
     const doneChip = el.filterChips.querySelector('[data-filter="done"]');
@@ -1824,8 +1825,8 @@
       ch = Math.floor(sh * 0.56);
     }
 
-    const maxSide = cropMode === "guide" ? 640 : 768;
-    const quality = cropMode === "guide" ? 0.65 : 0.68;
+    const maxSide = cropMode === "guide" ? 480 : 640;
+    const quality = cropMode === "guide" ? 0.62 : 0.66;
     const scale = Math.min(1, maxSide / Math.max(cw, ch));
     const cv = document.createElement("canvas");
     cv.width = Math.max(320, Math.round(cw * scale));
@@ -1838,39 +1839,48 @@
   }
 
   async function runGeminiOcr(source, cropMode) {
+    const workerUrl = DEFAULT_OCR_WORKER_URL;
     const scriptUrl = (state.cfg.apps_script_url || "").trim();
-    if (!scriptUrl) return { ok: false, error: "no_script_url" };
+    if (!workerUrl && !scriptUrl) return { ok: false, error: "no_script_url" };
     const b64 = buildJpegBase64FromSource(source, cropMode);
     if (!b64) return { ok: false, error: "encode_failed" };
 
-    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
-    const timer = ctrl ? setTimeout(() => ctrl.abort(), 18000) : null;
-    try {
-      const res = await fetch(scriptUrl, {
-        method: "POST",
-        // text/plain avoids CORS preflight OPTIONS on Apps Script Web App
-        headers: { "Content-Type": "text/plain;charset=utf-8" },
-        body: JSON.stringify({
-          mode: "ocr",
-          image_base64: b64,
-          mime_type: "image/jpeg",
-        }),
-        signal: ctrl ? ctrl.signal : undefined,
-      });
-      if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
-      const data = await res.json();
-      if (!data || !data.ok) return { ok: false, error: (data && data.error) || "gemini_error" };
-      const rawCands = Array.isArray(data.containers) ? data.containers : [];
-      if (rawCands.length === 0) {
-        return { ok: true, cands: [], corrected: false, engine: "gemini", model: data.model || "", snippet: data.raw || "" };
+    const targets = [];
+    if (workerUrl) targets.push({ url: workerUrl, ct: "application/json", name: "cf-worker" });
+    if (scriptUrl) targets.push({ url: scriptUrl, ct: "text/plain;charset=utf-8", name: "apps-script" });
+
+    let lastErr = "network_error";
+    for (let i = 0; i < targets.length; i++) {
+      const target = targets[i];
+      const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), 18000) : null;
+      try {
+        const res = await fetch(target.url, {
+          method: "POST",
+          headers: { "Content-Type": target.ct },
+          body: JSON.stringify({
+            mode: "ocr",
+            image_base64: b64,
+            mime_type: "image/jpeg",
+          }),
+          signal: ctrl ? ctrl.signal : undefined,
+        });
+        if (!res.ok) { lastErr = `${target.name} HTTP ${res.status}`; continue; }
+        const data = await res.json();
+        if (!data || !data.ok) { lastErr = (data && data.error) || "gemini_error"; continue; }
+        const rawCands = Array.isArray(data.containers) ? data.containers : [];
+        if (rawCands.length === 0) {
+          return { ok: true, cands: [], corrected: false, engine: "gemini", model: data.model || "", snippet: data.raw || "" };
+        }
+        const { matched, corrected } = matchAgainstSheet(rawCands, "");
+        return { ok: true, cands: matched, corrected, engine: "gemini", model: data.model || "", snippet: rawCands.join(" ") };
+      } catch (err) {
+        lastErr = (err && err.message) || "network_error";
+      } finally {
+        if (timer) clearTimeout(timer);
       }
-      const { matched, corrected } = matchAgainstSheet(rawCands, "");
-      return { ok: true, cands: matched, corrected, engine: "gemini", model: data.model || "", snippet: rawCands.join(" ") };
-    } catch (err) {
-      return { ok: false, error: (err && err.message) || "network_error" };
-    } finally {
-      if (timer) clearTimeout(timer);
     }
+    return { ok: false, error: lastErr };
   }
 
   async function runMultiPassOcr(source, cropMode) {
