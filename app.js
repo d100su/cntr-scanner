@@ -1044,7 +1044,7 @@
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "현황")}</strong> ${c.sheet1_rows}건 · ${escapeHtml(c.sheet1_updated_at)}</span>` +
       `<span class="meta-item"><strong>센터 피벗(新)</strong> ${c.sheet2_rows}건 · ${escapeHtml(c.sheet2_updated_at)}</span>` +
-      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v38</span>`;
+      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v39</span>`;
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = "당일&긴급";
     const doneChip = el.filterChips.querySelector('[data-filter="done"]');
@@ -1552,10 +1552,12 @@
     if (el.scanDots) {
       el.scanDots.classList.toggle("is-sharp", isStable && isSharp);
     }
+    const SCAN_IDLE_MSG = "컨테이너 번호를 비춰 주세요";
+    const setLiveMsg = (msg) => {
+      if (el.scannerStatus.textContent !== msg) el.scannerStatus.textContent = msg;
+    };
     if (!isStable || !isSharp) {
-      el.scannerStatus.textContent = !isStable
-        ? "초점 맞추는 중..."
-        : "번호를 틀 안에 맞춰 주세요";
+      setLiveMsg(SCAN_IDLE_MSG);
       return;
     }
 
@@ -1566,7 +1568,7 @@
       const hasAi = Boolean(DEFAULT_OCR_WORKER_URL || (state.cfg.apps_script_url || "").trim());
 
       // 1단계: 로컬 OCR로 먼저 컨테이너 번호 형식(ISO 6346: 영문 3~4자 + 숫자 4~7자) 포착
-      el.scannerStatus.textContent = "번호 형식 찾는 중... 틀 안에 맞춰 주세요";
+      setLiveMsg(SCAN_IDLE_MSG);
       const worker = await ensureOcrWorker();
       if (!state.stream) return;
       const mode = livePassFlip % 2 === 0 ? "contrast" : "inv";
@@ -1598,7 +1600,7 @@
         /[A-Z]{4}\d{4,7}/.test(upperCompact);
 
       if (!looksLikeCntr) {
-        el.scannerStatus.textContent = "번호 찾는 중... 틀 안에 맞춰 주세요";
+        setLiveMsg(SCAN_IDLE_MSG);
         return;
       }
 
@@ -1667,7 +1669,19 @@
   async function openCameraStreamWithFallback(overrideDeviceId) {
     let savedId = "";
     try { savedId = localStorage.getItem(STORAGE_CAM_ID) || ""; } catch (_) {}
-    const preferredId = String(overrideDeviceId || savedId || "").trim();
+    if (!overrideDeviceId && savedId === "facing:user") {
+      try {
+        return await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { exact: "user" }, width: { ideal: 1280 }, height: { ideal: 720 } },
+          audio: false,
+        });
+      } catch (_) {
+        try {
+          return await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" }, audio: false });
+        } catch (__) {}
+      }
+    }
+    const preferredId = String(overrideDeviceId || (savedId.startsWith("facing:") ? "" : savedId) || "").trim();
     if (preferredId) {
       try {
         return await navigator.mediaDevices.getUserMedia({
@@ -2310,31 +2324,63 @@
   });
 
   async function switchCamera() {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       showToast("이 브라우저는 카메라 전환을 지원하지 않아요");
       return;
     }
     try {
-      const devices = await navigator.mediaDevices.enumerateDevices();
-      const videos = devices.filter((d) => d.kind === "videoinput");
-      if (videos.length < 2) {
-        showToast("전환할 다른 카메라가 없어요");
-        return;
-      }
-      let activeId = "";
+      // 현재 전면/후면 판별 후 정확히 후면 주 카메라 <-> 전면 카메라 2가지만 토글
+      let curFacing = "environment";
       try {
         const vt = state.stream && state.stream.getVideoTracks ? state.stream.getVideoTracks()[0] : null;
-        activeId = (vt && vt.getSettings && vt.getSettings().deviceId) || "";
+        const st = vt && vt.getSettings ? vt.getSettings() : {};
+        if (st.facingMode === "user" || st.facingMode === "environment") {
+          curFacing = st.facingMode;
+        } else {
+          const saved = localStorage.getItem(STORAGE_CAM_ID) || "";
+          if (saved === "facing:user") curFacing = "user";
+        }
       } catch (_) {}
-      const curIdx = videos.findIndex((d) => d.deviceId === activeId);
-      const nextIdx = (curIdx >= 0 ? curIdx + 1 : 0) % videos.length;
-      const nextCam = videos[nextIdx];
-      try { localStorage.setItem(STORAGE_CAM_ID, nextCam.deviceId); } catch (_) {}
+      const nextFacing = curFacing === "environment" ? "user" : "environment";
+      const label = nextFacing === "environment" ? "후면 주 카메라" : "전면 카메라";
+      try { localStorage.setItem(STORAGE_CAM_ID, `facing:${nextFacing}`); } catch (_) {}
 
       stopAutoScan();
       el.scannerModal.classList.add("open", "is-live");
-      el.scannerStatus.textContent = `카메라 전환 중... (${nextIdx + 1}/${videos.length})`;
-      const stream = await openCameraStreamWithFallback(nextCam.deviceId);
+      el.scannerStatus.textContent = "컨테이너 번호를 비춰 주세요";
+
+      let stream = null;
+      const facingAttempts = [
+        { video: { facingMode: { exact: nextFacing }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
+        { video: { facingMode: { exact: nextFacing } }, audio: false },
+        { video: { facingMode: { ideal: nextFacing }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
+        { video: { facingMode: nextFacing }, audio: false },
+      ];
+      let lastErr = null;
+      for (let i = 0; i < facingAttempts.length; i++) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia(facingAttempts[i]);
+          break;
+        } catch (err) {
+          lastErr = err;
+          if (err && (err.name === "NotAllowedError" || err.name === "PermissionDeniedError")) {
+            throw err;
+          }
+        }
+      }
+      if (!stream) {
+        // enumerateDevices fallback by front/back label
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const videos = devices.filter((d) => d.kind === "videoinput");
+        const re = nextFacing === "user" ? /front|user|전면/i : /back|rear|environment|후면/i;
+        const pick = videos.find((d) => re.test(d.label || ""));
+        if (pick && pick.deviceId) {
+          stream = await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: pick.deviceId } }, audio: false });
+        } else {
+          throw lastErr || new Error("no_camera");
+        }
+      }
+
       state.stream = stream;
       el.liveVideo.muted = true;
       el.liveVideo.setAttribute("muted", "");
@@ -2344,8 +2390,7 @@
       await el.liveVideo.play();
       lastLiveAiAt = 0;
       autoScanTimer = setInterval(runAutoScanTick, 250);
-      const label = nextCam.label ? ` · ${nextCam.label.slice(0, 18)}` : "";
-      showToast(`카메라 전환됨 (${nextIdx + 1}/${videos.length}${label})`);
+      showToast(`${label}로 전환했어요`);
     } catch (err) {
       showToast(`카메라 전환 실패: ${(err && err.name) || "오류"}`);
     }
@@ -2463,47 +2508,10 @@
   el.cameraFileInput.addEventListener("change", handleImageFile);
   el.albumFileInput.addEventListener("change", handleImageFile);
 
-  function applyUrlQueryParam() {
-    let raw = "";
-    try {
-      const sp = new URLSearchParams(window.location.search || "");
-      raw = (sp.get("q") || "").trim();
-    } catch (_) {
-      return;
-    }
-    if (!raw) return;
-
-    // URL에서 ?q= 정리 (다음 새로고침 때 예전 번호가 다시 뜨지 않도록)
-    try {
-      const cleanUrl = window.location.pathname + window.location.hash;
-      window.history.replaceState({}, "", cleanUrl);
-    } catch (_) {}
-
-    const { cands, compact } = extractContainerCandidates(raw);
-    const upperCompact = String(compact || raw).toUpperCase().replace(/[^A-Z0-9]/g, "");
-    const { matched, corrected } = matchAgainstSheet(cands, upperCompact);
-    const finalQuery = matched.length > 0
-      ? matched.join(" ")
-      : (cands.length > 0 ? cands.join(" ") : raw.slice(0, 24));
-
-    state.query = finalQuery;
-    if (el.searchInput) el.searchInput.value = finalQuery;
-    if (el.clearBtn) el.clearBtn.classList.add("show");
-    if (el.ocrDetected) {
-      el.ocrDetected.classList.add("show");
-      const corrBadge = corrected ? ` <span style="color:#92400e;font-weight:700;">시트 자동 보정됨</span>` : "";
-      el.ocrDetected.innerHTML =
-        `<span>🍎 단축어 스캔:</span> <strong>${escapeHtml(finalQuery)}</strong>${corrBadge}`;
-    }
-    renderResults(true);
-    scheduleLiveSearchCheck(finalQuery);
-  }
-
   // Init
   loadLocal();
   renderMeta();
   renderResults();
-  applyUrlQueryParam();
   if (state.rows.length === 0) {
     const ymd = todayYmdKst();
     const q = currentQuarterInfo();

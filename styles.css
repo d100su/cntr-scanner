@@ -879,25 +879,60 @@ body {
   position: absolute;
   inset: 0;
   pointer-events: none;
+  overflow: hidden;
 }
 .scan-dot {
   position: absolute;
-  width: 9px;
-  height: 9px;
+  width: 11px;
+  height: 11px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.9);
-  box-shadow: 0 0 12px rgba(255, 255, 255, 0.75);
-  animation: dotFloat 2.8s ease-in-out infinite;
+  background: rgba(125, 211, 252, 0.95);
+  box-shadow: 0 0 14px rgba(56, 189, 248, 0.95), 0 0 26px rgba(14, 165, 233, 0.55);
+  will-change: transform, opacity;
 }
-.scan-dot.d1 { left: 24%; top: 28%; animation-delay: 0s; opacity: 0.75; }
-.scan-dot.d2 { left: 58%; top: 36%; animation-delay: 0.45s; opacity: 0.92; width: 11px; height: 11px; }
-.scan-dot.d3 { left: 42%; top: 46%; animation-delay: 0.9s; opacity: 0.96; }
-.scan-dot.d4 { left: 16%; top: 54%; animation-delay: 1.3s; opacity: 0.8; width: 8px; height: 8px; }
-.scan-dot.d5 { left: 48%; top: 61%; animation-delay: 1.75s; opacity: 0.65; }
-.scan-dot.d6 { left: 36%; top: 68%; animation-delay: 2.1s; opacity: 0.72; width: 7px; height: 7px; }
-@keyframes dotFloat {
-  0%, 100% { transform: translateY(0) scale(0.88); opacity: 0.42; }
-  50% { transform: translateY(-9px) scale(1.18); opacity: 0.98; }
+.scan-dot.d1 { left: 18%; top: 24%; animation: roam1 3.6s ease-in-out infinite, dotBlink 1.3s ease-in-out infinite; }
+.scan-dot.d2 { left: 68%; top: 30%; width: 13px; height: 13px; animation: roam2 4.1s ease-in-out infinite, dotBlink 1.7s ease-in-out infinite 0.35s; }
+.scan-dot.d3 { left: 40%; top: 44%; width: 12px; height: 12px; animation: roam3 3.2s ease-in-out infinite, dotBlink 1.1s ease-in-out infinite 0.6s; }
+.scan-dot.d4 { left: 22%; top: 58%; width: 10px; height: 10px; animation: roam4 4.4s ease-in-out infinite, dotBlink 1.5s ease-in-out infinite 0.2s; }
+.scan-dot.d5 { left: 66%; top: 56%; width: 11px; height: 11px; animation: roam5 3.8s ease-in-out infinite, dotBlink 1.4s ease-in-out infinite 0.8s; }
+.scan-dot.d6 { left: 46%; top: 68%; width: 9px; height: 9px; animation: roam6 3.5s ease-in-out infinite, dotBlink 1.6s ease-in-out infinite 0.5s; }
+@keyframes dotBlink {
+  0%, 100% { opacity: 0.32; }
+  50% { opacity: 1; }
+}
+@keyframes roam1 {
+  0%, 100% { transform: translate(0, 0) scale(0.85); }
+  25% { transform: translate(34vw, 8vh) scale(1.25); }
+  55% { transform: translate(52vw, 22vh) scale(0.95); }
+  80% { transform: translate(12vw, 18vh) scale(1.15); }
+}
+@keyframes roam2 {
+  0%, 100% { transform: translate(0, 0) scale(1.0); }
+  30% { transform: translate(-42vw, 14vh) scale(1.3); }
+  65% { transform: translate(-22vw, 28vh) scale(0.85); }
+  85% { transform: translate(-6vw, -6vh) scale(1.15); }
+}
+@keyframes roam3 {
+  0%, 100% { transform: translate(0, 0) scale(0.9); }
+  28% { transform: translate(26vw, -16vh) scale(1.25); }
+  58% { transform: translate(-24vw, -8vh) scale(1.1); }
+  82% { transform: translate(-10vw, 16vh) scale(0.8); }
+}
+@keyframes roam4 {
+  0%, 100% { transform: translate(0, 0) scale(0.85); }
+  33% { transform: translate(44vw, -18vh) scale(1.2); }
+  66% { transform: translate(54vw, 6vh) scale(1.0); }
+}
+@keyframes roam5 {
+  0%, 100% { transform: translate(0, 0) scale(1.05); }
+  35% { transform: translate(-38vw, -22vh) scale(1.25); }
+  70% { transform: translate(-48vw, 4vh) scale(0.82); }
+}
+@keyframes roam6 {
+  0%, 100% { transform: translate(0, 0) scale(0.9); }
+  30% { transform: translate(-26vw, -24vh) scale(1.3); }
+  60% { transform: translate(24vw, -20vh) scale(0.95); }
+  85% { transform: translate(10vw, -4vh) scale(1.1); }
 }
 .scanner-modal.is-live {
   padding: 0;
