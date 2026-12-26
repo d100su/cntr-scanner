@@ -113,26 +113,54 @@
   <!-- OCR Processing / Live Auto-Scan Overlay -->
   <div class="scanner-modal" id="scannerModal" aria-modal="true" role="dialog">
     <div class="scanner-top">
+      <button class="btn scanner-back-btn" id="closeCameraBackBtn" type="button" aria-label="닫기">
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+      </button>
       <span class="scanner-title" id="scannerTitle">컨테이너 번호 인식</span>
       <div class="scanner-top-actions">
-        <button class="btn" id="switchCameraBtn" type="button" hidden>🔄 전환</button>
-        <button class="btn" id="closeCameraBtn" type="button">닫기</button>
+        <button class="btn scanner-icon-top" id="switchCameraBtn" type="button" aria-label="카메라 전환" hidden>
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><path d="M9 13a3 3 0 0 1 5.12-2.12"/><path d="M15 13a3 3 0 0 1-5.12 2.12"/><polyline points="14.5 9.5 14.5 11.2 12.8 11.2"/><polyline points="9.5 14.5 9.5 12.8 11.2 12.8"/></svg>
+        </button>
+        <button class="btn scanner-close-text" id="closeCameraBtn" type="button">닫기</button>
       </div>
     </div>
     <div class="scanner-stage preview-stage">
       <video id="liveVideo" autoplay playsinline muted></video>
       <img id="previewImage" alt="선택한 컨테이너 사진">
-      <div class="guide-label" id="guideLabel">번호를 네모 틀 안에 맞춰 주세요</div>
+      <div class="scan-dots" id="scanDots" aria-hidden="true">
+        <span class="scan-dot d1"></span>
+        <span class="scan-dot d2"></span>
+        <span class="scan-dot d3"></span>
+        <span class="scan-dot d4"></span>
+        <span class="scan-dot d5"></span>
+        <span class="scan-dot d6"></span>
+      </div>
+      <div class="guide-label" id="guideLabel">번호를 화면에 비추면 자동 포착해요</div>
       <div class="guide-frame" id="guideFrame"></div>
     </div>
-    <div class="scanner-status" id="scannerStatus">사진 분석 준비 중...</div>
-    <div class="scanner-controls photo-controls">
-      <label class="btn" for="albumFileInput" role="button">🖼️ 앨범 다시 선택</label>
-      <label class="btn btn-amber" for="cameraFileInput" role="button">📷 다시 촬영</label>
-    </div>
-    <div class="scanner-controls live-controls">
-      <button class="btn btn-amber" id="snapNowBtn" type="button">지금 바로 인식</button>
-      <label class="btn" for="cameraFileInput" role="button">📷 기본 카메라</label>
+    <div class="scanner-bottom">
+      <div class="scanner-status" id="scannerStatus">사진 분석 준비 중...</div>
+      <div class="scanner-controls photo-controls">
+        <label class="btn" for="albumFileInput" role="button">🖼️ 앨범 다시 선택</label>
+        <label class="btn btn-amber" for="cameraFileInput" role="button">📷 다시 촬영</label>
+      </div>
+      <div class="scanner-controls live-controls">
+        <label class="live-side-btn" for="albumFileInput" role="button">
+          <span class="live-side-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+          </span>
+          <span>사진 업로드</span>
+        </label>
+        <button class="live-shutter-btn" id="snapNowBtn" type="button" aria-label="지금 바로 인식">
+          <span class="live-shutter-inner"></span>
+        </button>
+        <label class="live-side-btn" for="cameraFileInput" role="button">
+          <span class="live-side-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+          </span>
+          <span>기본 카메라</span>
+        </label>
+      </div>
     </div>
   </div>
 

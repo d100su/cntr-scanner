@@ -77,8 +77,10 @@
     scannerModal: document.getElementById("scannerModal"),
     scannerTitle: document.getElementById("scannerTitle"),
     closeCameraBtn: document.getElementById("closeCameraBtn"),
+    closeCameraBackBtn: document.getElementById("closeCameraBackBtn"),
     liveVideo: document.getElementById("liveVideo"),
     previewImage: document.getElementById("previewImage"),
+    scanDots: document.getElementById("scanDots"),
     guideFrame: document.getElementById("guideFrame"),
     guideLabel: document.getElementById("guideLabel"),
     snapNowBtn: document.getElementById("snapNowBtn"),
@@ -1042,7 +1044,7 @@
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "현황")}</strong> ${c.sheet1_rows}건 · ${escapeHtml(c.sheet1_updated_at)}</span>` +
       `<span class="meta-item"><strong>센터 피벗(新)</strong> ${c.sheet2_rows}건 · ${escapeHtml(c.sheet2_updated_at)}</span>` +
-      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v37</span>`;
+      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v38</span>`;
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = "당일&긴급";
     const doneChip = el.filterChips.querySelector('[data-filter="done"]');
@@ -1489,6 +1491,9 @@
     if (el.guideFrame) {
       el.guideFrame.classList.remove("is-sharp", "is-hit");
     }
+    if (el.scanDots) {
+      el.scanDots.classList.remove("is-sharp", "is-hit");
+    }
     el.scannerModal.classList.remove("is-live");
   }
 
@@ -1544,6 +1549,9 @@
     if (el.guideFrame) {
       el.guideFrame.classList.toggle("is-sharp", isStable && isSharp);
     }
+    if (el.scanDots) {
+      el.scanDots.classList.toggle("is-sharp", isStable && isSharp);
+    }
     if (!isStable || !isSharp) {
       el.scannerStatus.textContent = !isStable
         ? "초점 맞추는 중..."
@@ -1576,6 +1584,7 @@
         const { matched, corrected } = matchAgainstSheet(cands, upperCompact);
         if (matched.some((x) => set.has(x))) {
           if (el.guideFrame) el.guideFrame.classList.add("is-hit");
+          if (el.scanDots) el.scanDots.classList.add("is-hit");
           try { navigator.vibrate?.(60); } catch (_) {}
           applyDetectedResult({ cands: matched, corrected, snippet, engine: "tesseract" });
           return;
@@ -1597,6 +1606,7 @@
       if (hasAi && nowMs - lastLiveAiAt >= 2500) {
         lastLiveAiAt = nowMs;
         if (el.guideFrame) el.guideFrame.classList.add("is-hit");
+        if (el.scanDots) el.scanDots.classList.add("is-hit");
         try { navigator.vibrate?.(50); } catch (_) {}
 
         // 움직이기 전에 현재 선명한 프레임을 캔버스에 즉시 캡처
@@ -1638,6 +1648,7 @@
 
         // 실패 시 다시 실시간 스캔으로 자동 복귀
         if (el.guideFrame) el.guideFrame.classList.remove("is-hit");
+        if (el.scanDots) el.scanDots.classList.remove("is-hit");
         try { await el.liveVideo.play(); } catch (_) {}
         el.scannerStatus.textContent = aiRes && !aiRes.ok
           ? `다시 비춰 주세요 (${String(aiRes.error || "retry").slice(0, 22)})`
@@ -1724,7 +1735,7 @@
       return;
     }
     stopAutoScan();
-    el.scannerTitle.textContent = "⚡ 자동 스캔";
+    el.scannerTitle.textContent = "자동 스캔";
     el.scannerModal.classList.add("open", "is-live");
     el.scannerStatus.textContent = "카메라 여는 중...";
     try {
@@ -2344,6 +2355,7 @@
   if (el.switchCameraBtn) el.switchCameraBtn.addEventListener("click", switchCamera);
   if (el.snapNowBtn) el.snapNowBtn.addEventListener("click", snapNowAndOcr);
   el.closeCameraBtn.addEventListener("click", closeCamera);
+  if (el.closeCameraBackBtn) el.closeCameraBackBtn.addEventListener("click", closeCamera);
 
   function loadImageFromFile(file) {
     return new Promise((resolve, reject) => {
@@ -2451,10 +2463,47 @@
   el.cameraFileInput.addEventListener("change", handleImageFile);
   el.albumFileInput.addEventListener("change", handleImageFile);
 
+  function applyUrlQueryParam() {
+    let raw = "";
+    try {
+      const sp = new URLSearchParams(window.location.search || "");
+      raw = (sp.get("q") || "").trim();
+    } catch (_) {
+      return;
+    }
+    if (!raw) return;
+
+    // URL에서 ?q= 정리 (다음 새로고침 때 예전 번호가 다시 뜨지 않도록)
+    try {
+      const cleanUrl = window.location.pathname + window.location.hash;
+      window.history.replaceState({}, "", cleanUrl);
+    } catch (_) {}
+
+    const { cands, compact } = extractContainerCandidates(raw);
+    const upperCompact = String(compact || raw).toUpperCase().replace(/[^A-Z0-9]/g, "");
+    const { matched, corrected } = matchAgainstSheet(cands, upperCompact);
+    const finalQuery = matched.length > 0
+      ? matched.join(" ")
+      : (cands.length > 0 ? cands.join(" ") : raw.slice(0, 24));
+
+    state.query = finalQuery;
+    if (el.searchInput) el.searchInput.value = finalQuery;
+    if (el.clearBtn) el.clearBtn.classList.add("show");
+    if (el.ocrDetected) {
+      el.ocrDetected.classList.add("show");
+      const corrBadge = corrected ? ` <span style="color:#92400e;font-weight:700;">시트 자동 보정됨</span>` : "";
+      el.ocrDetected.innerHTML =
+        `<span>🍎 단축어 스캔:</span> <strong>${escapeHtml(finalQuery)}</strong>${corrBadge}`;
+    }
+    renderResults(true);
+    scheduleLiveSearchCheck(finalQuery);
+  }
+
   // Init
   loadLocal();
   renderMeta();
   renderResults();
+  applyUrlQueryParam();
   if (state.rows.length === 0) {
     const ymd = todayYmdKst();
     const q = currentQuarterInfo();
