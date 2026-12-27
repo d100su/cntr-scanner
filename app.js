@@ -518,32 +518,66 @@
     el.remainPill.textContent = `${stats.totRemain} / ${stats.totAll}`;
   }
 
+  const STORAGE_REMAIN_DAYS = "cntr_remain_days_v1";
   const remainState = {
     days: null,
     loading: false,
+    inFlight: false,
     error: "",
     activeIdx: -1, // -1 = 전체(4일 합계), 0..3 = D-day..D-3
   };
 
-  async function fetchRemainDays() {
+  function loadRemainDaysCache() {
+    try {
+      const raw = localStorage.getItem(STORAGE_REMAIN_DAYS);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.days) && parsed.days.length > 0) {
+        remainState.days = parsed.days;
+      }
+    } catch (_) {}
+  }
+
+  function saveRemainDaysCache(days) {
+    try {
+      localStorage.setItem(STORAGE_REMAIN_DAYS, JSON.stringify({ days, savedAt: Date.now() }));
+    } catch (_) {}
+  }
+
+  async function fetchRemainDays(silent) {
     const scriptUrl = (state.cfg.apps_script_url || "").trim();
-    if (!scriptUrl) return;
-    remainState.loading = true;
-    remainState.error = "";
-    renderRemainModalContent();
+    if (!scriptUrl || remainState.inFlight) return;
+    remainState.inFlight = true;
+    if (!silent) {
+      remainState.loading = true;
+      remainState.error = "";
+      renderRemainModalContent();
+    }
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 12000) : null;
     try {
       const sep = scriptUrl.includes("?") ? "&" : "?";
-      const res = await fetch(`${scriptUrl}${sep}mode=remain_days&days=4&_=${Date.now()}`, { cache: "no-store" });
+      const res = await fetch(`${scriptUrl}${sep}mode=remain_days&days=4&_=${Date.now()}`, {
+        cache: "no-store",
+        signal: ctrl ? ctrl.signal : undefined,
+      });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       if (!data || !data.ok || !Array.isArray(data.days)) {
         throw new Error("Code.gs 업데이트 필요");
       }
       remainState.days = data.days;
+      remainState.error = "";
+      saveRemainDaysCache(data.days);
       if (remainState.activeIdx >= remainState.days.length) remainState.activeIdx = -1;
     } catch (err) {
-      remainState.error = err && err.message ? err.message : "조회 실패";
+      const isTimeout = err && err.name === "AbortError";
+      if (!silent || !remainState.days) {
+        remainState.error = isTimeout ? "응답 지연 (12초 초과)" : (err && err.message ? err.message : "조회 실패");
+      }
     } finally {
+      if (timer) clearTimeout(timer);
+      remainState.inFlight = false;
       remainState.loading = false;
       renderRemainModalContent();
     }
@@ -1047,7 +1081,7 @@
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "현황")}</strong> ${c.sheet1_rows}건 · ${escapeHtml(c.sheet1_updated_at)}</span>` +
       `<span class="meta-item"><strong>센터 피벗(新)</strong> ${c.sheet2_rows}건 · ${escapeHtml(c.sheet2_updated_at)}</span>` +
-      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v40</span>`;
+      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v41</span>`;
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = "당일&긴급";
     const doneChip = el.filterChips.querySelector('[data-filter="done"]');
@@ -2513,6 +2547,7 @@
 
   // Init
   loadLocal();
+  loadRemainDaysCache();
   renderMeta();
   renderResults();
   if (state.rows.length === 0) {
@@ -2529,6 +2564,7 @@
     const refreshed = checkQuarterAutoRefresh();
     if (!refreshed) syncWorkStatusOnly();
   }
+  setTimeout(() => { fetchRemainDays(true); }, 1200);
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       if (state.stream) closeCamera();
