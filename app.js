@@ -1081,7 +1081,7 @@
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "현황")}</strong> ${c.sheet1_rows}건 · ${escapeHtml(c.sheet1_updated_at)}</span>` +
       `<span class="meta-item"><strong>센터 피벗(新)</strong> ${c.sheet2_rows}건 · ${escapeHtml(c.sheet2_updated_at)}</span>` +
-      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v41</span>`;
+      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v42</span>`;
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = "당일&긴급";
     const doneChip = el.filterChips.querySelector('[data-filter="done"]');
@@ -2365,39 +2365,45 @@
       showToast("이 브라우저는 카메라 전환을 지원하지 않아요");
       return;
     }
+    const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    // 현재 전면/후면·deviceId 및 장치 목록을 스트림 종료 전에 미리 확보 (갤럭시 Camera2 대응)
+    let curFacing = "environment";
+    let curDeviceId = "";
+    let cachedVideos = [];
     try {
-      // 현재 전면/후면 판별 후 정확히 후면 주 카메라 <-> 전면 카메라 2가지만 토글
-      let curFacing = "environment";
-      try {
-        const vt = state.stream && state.stream.getVideoTracks ? state.stream.getVideoTracks()[0] : null;
-        const st = vt && vt.getSettings ? vt.getSettings() : {};
-        if (st.facingMode === "user" || st.facingMode === "environment") {
-          curFacing = st.facingMode;
-        } else {
-          const saved = localStorage.getItem(STORAGE_CAM_ID) || "";
-          if (saved === "facing:user") curFacing = "user";
-        }
-      } catch (_) {}
-      const nextFacing = curFacing === "environment" ? "user" : "environment";
-      const label = nextFacing === "environment" ? "후면 주 카메라" : "전면 카메라";
-      try { localStorage.setItem(STORAGE_CAM_ID, `facing:${nextFacing}`); } catch (_) {}
+      const vt = state.stream && state.stream.getVideoTracks ? state.stream.getVideoTracks()[0] : null;
+      const st = vt && vt.getSettings ? vt.getSettings() : {};
+      if (st.deviceId) curDeviceId = String(st.deviceId);
+      if (st.facingMode === "user" || st.facingMode === "environment") {
+        curFacing = st.facingMode;
+      } else {
+        const saved = localStorage.getItem(STORAGE_CAM_ID) || "";
+        if (saved === "facing:user") curFacing = "user";
+      }
+    } catch (_) {}
+    try {
+      if (navigator.mediaDevices.enumerateDevices) {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        cachedVideos = devices.filter((d) => d.kind === "videoinput" && d.deviceId);
+      }
+    } catch (_) {}
 
-      stopAutoScan();
-      el.scannerModal.classList.add("open", "is-live");
-      el.scannerStatus.textContent = "컨테이너 번호를 비춰 주세요";
+    const nextFacing = curFacing === "environment" ? "user" : "environment";
+    const label = nextFacing === "environment" ? "후면 주 카메라" : "전면 카메라";
 
-      let stream = null;
-      const facingAttempts = [
-        { video: { facingMode: { exact: nextFacing }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
-        { video: { facingMode: { exact: nextFacing } }, audio: false },
-        { video: { facingMode: { ideal: nextFacing }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
-        { video: { facingMode: nextFacing }, audio: false },
+    const tryOpenFacing = async (facing, fallbackDeviceId) => {
+      const attempts = [
+        // 1) 갤럭시 멀티렌즈에서 exact 충돌 회피 — ideal 우선
+        { video: { facingMode: { ideal: facing }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
+        { video: { facingMode: facing }, audio: false },
+        // 2) exact 재시도
+        { video: { facingMode: { exact: facing }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
+        { video: { facingMode: { exact: facing } }, audio: false },
       ];
       let lastErr = null;
-      for (let i = 0; i < facingAttempts.length; i++) {
+      for (let i = 0; i < attempts.length; i++) {
         try {
-          stream = await navigator.mediaDevices.getUserMedia(facingAttempts[i]);
-          break;
+          return await navigator.mediaDevices.getUserMedia(attempts[i]);
         } catch (err) {
           lastErr = err;
           if (err && (err.name === "NotAllowedError" || err.name === "PermissionDeniedError")) {
@@ -2405,19 +2411,59 @@
           }
         }
       }
-      if (!stream) {
-        // enumerateDevices fallback by front/back label
-        const devices = await navigator.mediaDevices.enumerateDevices();
-        const videos = devices.filter((d) => d.kind === "videoinput");
-        const re = nextFacing === "user" ? /front|user|전면/i : /back|rear|environment|후면/i;
-        const pick = videos.find((d) => re.test(d.label || ""));
-        if (pick && pick.deviceId) {
-          stream = await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: pick.deviceId } }, audio: false });
-        } else {
-          throw lastErr || new Error("no_camera");
+      // 3) enumerateDevices() 라벨 기반 순차 시도 (후면은 주 카메라 0번·광각 제외 우선)
+      let videos = cachedVideos;
+      try {
+        if (navigator.mediaDevices.enumerateDevices) {
+          const fresh = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput" && d.deviceId);
+          if (fresh.length) videos = fresh;
+        }
+      } catch (_) {}
+      const re = facing === "user" ? /front|user|전면/i : /back|rear|environment|후면/i;
+      let candidates = videos.filter((d) => re.test(d.label || ""));
+      if (!candidates.length && videos.length > 1) {
+        candidates = videos.filter((d) => !fallbackDeviceId || d.deviceId !== fallbackDeviceId);
+      }
+      if (facing === "environment" && candidates.length > 1) {
+        candidates.sort((a, b) => {
+          const al = String(a.label || "");
+          const bl = String(b.label || "");
+          const score = (s) => {
+            let v = 0;
+            if (/camera2\s*0|main|wide|주|표준/i.test(s) && !/ultra|macro|tele|depth|0\.5|초광각|접사/i.test(s)) v += 10;
+            if (/ultra|macro|tele|depth|0\.5|초광각|접사/i.test(s)) v -= 10;
+            return v;
+          };
+          return score(bl) - score(al);
+        });
+      }
+      for (let i = 0; i < candidates.length; i++) {
+        try {
+          return await navigator.mediaDevices.getUserMedia({
+            video: { deviceId: { exact: candidates[i].deviceId } },
+            audio: false,
+          });
+        } catch (err) {
+          lastErr = err;
+          if (err && (err.name === "NotAllowedError" || err.name === "PermissionDeniedError")) {
+            throw err;
+          }
         }
       }
+      if (fallbackDeviceId) {
+        try {
+          return await navigator.mediaDevices.getUserMedia({
+            video: { deviceId: { exact: fallbackDeviceId } },
+            audio: false,
+          });
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      throw lastErr || new Error("no_camera");
+    };
 
+    const attachAndStart = async (stream) => {
       state.stream = stream;
       el.liveVideo.muted = true;
       el.liveVideo.setAttribute("muted", "");
@@ -2427,9 +2473,40 @@
       await el.liveVideo.play();
       lastLiveAiAt = 0;
       autoScanTimer = setInterval(runAutoScanTick, 250);
+    };
+
+    try {
+      stopAutoScan();
+      el.scannerModal.classList.add("open", "is-live");
+      el.scannerStatus.textContent = "컨테이너 번호를 비춰 주세요";
+      // 갤럭시 Camera2 HAL 카메라 해제 대기 (0ms 재호출 시 NotReadableError 방지)
+      await sleepMs(350);
+
+      let stream = null;
+      try {
+        stream = await tryOpenFacing(nextFacing, "");
+      } catch (firstErr) {
+        if (firstErr && (firstErr.name === "NotAllowedError" || firstErr.name === "PermissionDeniedError")) {
+          throw firstErr;
+        }
+        // 일시적 점유/해제 지연 대비 650ms 대기 후 1회 재시도
+        await sleepMs(650);
+        stream = await tryOpenFacing(nextFacing, "");
+      }
+
+      // 전환 성공한 뒤에만 저장!
+      try { localStorage.setItem(STORAGE_CAM_ID, `facing:${nextFacing}`); } catch (_) {}
+      await attachAndStart(stream);
       showToast(`${label}로 전환했어요`);
     } catch (err) {
-      showToast(`카메라 전환 실패: ${(err && err.name) || "오류"}`);
+      const errInfo = (err && (err.name || err.message)) || "오류";
+      // 실패 시 원래 카메라로 자동 복구해 검은 화면 방지
+      try {
+        await sleepMs(300);
+        const restored = await tryOpenFacing(curFacing, curDeviceId);
+        await attachAndStart(restored);
+      } catch (_) {}
+      showToast(`카메라 전환 실패: ${errInfo}`);
     }
   }
 
