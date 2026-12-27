@@ -389,14 +389,17 @@
       return wd === 0 || wd === 6 || KR_HOLIDAYS.has(key);
     };
     const mmdd = (dt) => `${pad2(dt.getUTCMonth() + 1)}/${pad2(dt.getUTCDate())}`;
-    // 1) 오늘부터 최대 14일 안에 있는 가장 가까운 주말/공휴일 연휴 1개 덩어리만 포함
-    let inStretch = false;
+    // 내일이 평일이면 내일(오늘+내일)까지, 내일이 주말/공휴일이면 바로 이어지는 연휴 끝까지 포함
+    const tomorrow = new Date(base.getTime() + 86400000);
+    if (!isOff(tomorrow)) {
+      out.add(mmdd(tomorrow));
+      return out;
+    }
     for (let i = 1; i <= 14; i++) {
       const dt = new Date(base.getTime() + i * 86400000);
       if (isOff(dt)) {
         out.add(mmdd(dt));
-        inStretch = true;
-      } else if (inStretch) {
+      } else {
         break;
       }
     }
@@ -1044,7 +1047,7 @@
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "현황")}</strong> ${c.sheet1_rows}건 · ${escapeHtml(c.sheet1_updated_at)}</span>` +
       `<span class="meta-item"><strong>센터 피벗(新)</strong> ${c.sheet2_rows}건 · ${escapeHtml(c.sheet2_updated_at)}</span>` +
-      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v39</span>`;
+      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v40</span>`;
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = "당일&긴급";
     const doneChip = el.filterChips.querySelector('[data-filter="done"]');
