@@ -553,20 +553,36 @@
     remainState.inFlight = true;
     if (el.refreshRemainBtn) {
       el.refreshRemainBtn.disabled = true;
-      el.refreshRemainBtn.textContent = force ? "갱신 중…" : "확인 중…";
+      el.refreshRemainBtn.textContent = force ? "DB 갱신 중…" : "확인 중…";
     }
     if (!silent) {
       remainState.loading = true;
       remainState.error = "";
       renderRemainModalContent();
     }
-    const timeoutMs = force ? 35000 : 12000;
+    const timeoutMs = force ? 45000 : 12000;
     const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
     const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
     try {
       const sep = scriptUrl.includes("?") ? "&" : "?";
+      let syncMsg = "";
+      if (force) {
+        const sRes = await fetch(`${scriptUrl}${sep}mode=sync_db&force=1&_=${Date.now()}`, {
+          cache: "no-store",
+          signal: ctrl ? ctrl.signal : undefined,
+        });
+        if (!sRes.ok) throw new Error(`HTTP ${sRes.status}`);
+        const sData = await sRes.json();
+        if (sData && sData.ok) {
+          const parts = [];
+          if (sData.inserted > 0) parts.push(`+${sData.inserted}`);
+          if (sData.updated > 0) parts.push(`갱신 ${sData.updated}`);
+          if (sData.removed_cancel > 0) parts.push(`취소삭제 ${sData.removed_cancel}`);
+          syncMsg = parts.length > 0 ? `DB 갱신 완료 (${parts.join(" · ")})` : "DB 이미 최신 상태예요";
+        }
+      }
       const forceParam = force ? "&force=1" : "";
-      const res = await fetch(`${scriptUrl}${sep}mode=remain_days&days=4${forceParam}&_=${Date.now()}`, {
+      const res = await fetch(`${scriptUrl}${sep}mode=remain_days${forceParam}&_=${Date.now()}`, {
         cache: "no-store",
         signal: ctrl ? ctrl.signal : undefined,
       });
@@ -580,7 +596,7 @@
       remainState.error = "";
       saveRemainDaysCache(data.days, remainState.updatedAt);
       if (remainState.activeIdx >= remainState.days.length) remainState.activeIdx = -1;
-      if (force) showToast("남은 물량 최신 시트로 갱신했어요");
+      if (force) showToast(syncMsg || "DB 최신 상태로 갱신했어요");
     } catch (err) {
       const isTimeout = err && err.name === "AbortError";
       if (!silent || !remainState.days) {
@@ -588,14 +604,14 @@
           ? `응답 지연 (${Math.round(timeoutMs / 1000)}초 초과)`
           : (err && err.message ? err.message : "조회 실패");
       }
-      if (force) showToast("갱신 실패 · 잠시 후 다시 눌러 주세요");
+      if (force) showToast("DB 갱신 실패 · 잠시 후 다시 눌러 주세요");
     } finally {
       if (timer) clearTimeout(timer);
       remainState.inFlight = false;
       remainState.loading = false;
       if (el.refreshRemainBtn) {
         el.refreshRemainBtn.disabled = false;
-        el.refreshRemainBtn.textContent = "🔄 새로고침";
+        el.refreshRemainBtn.textContent = "🔄 DB 갱신";
       }
       renderRemainModalContent();
     }
@@ -726,10 +742,10 @@
     if (el.remainModalSub) {
       const blTxt = stats.blankCount > 0 ? ` · 번호미정 ${stats.blankCount}건 포함` : "";
       const updTxt = remainState.updatedAt ? ` · 갱신 ${remainState.updatedAt}` : "";
-      el.remainModalSub.textContent = `${active.sheetName} 기준 · C열 색 반영${blTxt}${updTxt}`;
+      el.remainModalSub.textContent = `컨테이너_작업DB · 오늘 이하 미작업${blTxt}${updTxt}`;
     }
     const errNote = remainState.error
-      ? `<div class="remain-empty" style="padding:8px 0;font-size:12px;">과거 3일치 조회 대기 (${escapeHtml(remainState.error)})</div>`
+      ? `<div class="remain-empty" style="padding:8px 0;font-size:12px;">DB 조회 대기 (${escapeHtml(remainState.error)})</div>`
       : "";
 
     const perDayHtml = active.isTotal && Array.isArray(stats.perDay)
@@ -740,17 +756,14 @@
 
     let bodyHtml = "";
     if (!stats.hasSheet1) {
-      const reason = isWeekendKst()
-        ? "(주말·공휴일은 풀리스트만 조회됩니다)"
-        : "(오늘 현황 시트를 아직 못 찾았어요 — 파일명/공유/Code.gs 확인)";
-      bodyHtml = `<div class="remain-empty">당일 현황 시트가 없어요.<br>${reason}</div>`;
+      bodyHtml = `<div class="remain-empty">남은 물량이 없어요! 🎉</div>`;
     } else if (stats.totRemain === 0) {
       bodyHtml =
-        `<div class="remain-total-box"><span class="remain-total-label">${escapeHtml(active.label)} 남은 물량</span><span class="remain-total-val is-zero"><strong>0</strong> / ${stats.totAll}</span></div>` +
+        `<div class="remain-total-box"><span class="remain-total-label">${escapeHtml(active.label)} 남은 물량</span><span class="remain-total-val is-zero"><strong>0건</strong></span></div>` +
         perDayHtml +
         `<div class="remain-empty">모든 물량이 완료됐어요! 🎉</div>`;
     } else {
-      const totalHtml = `<div class="remain-total-box"><span class="remain-total-label">${escapeHtml(active.label)} 남은 물량</span><span class="remain-total-val"><strong>${stats.totRemain}</strong> / ${stats.totAll}</span></div>`;
+      const totalHtml = `<div class="remain-total-box"><span class="remain-total-label">${escapeHtml(active.label)} 남은 물량</span><span class="remain-total-val"><strong>${stats.totRemain}건</strong></span></div>`;
       const rowHtml = (size, it) => {
         const displayName = size === "40'" ? `40' ${it.label}` : it.label;
         if (!active.isToday) {
@@ -785,7 +798,7 @@
     const active = getActiveRemainEntry();
     const stats = active.stats;
     if (!stats.hasSheet1) return isWeekendKst() ? "당일 현황 시트 없음 (주말/공휴일)" : "당일 현황 시트 미확인";
-    const lines = [`[${active.label} 남은 물량 ${stats.totRemain}/${stats.totAll}]`];
+    const lines = [`[${active.label} 남은 물량 ${stats.totRemain}건]`];
     if (active.isTotal && Array.isArray(stats.perDay)) {
       lines.push(stats.perDay.map((pd) => `${pd.dateTag} ${pd.remain}개`).join(" / "));
       lines.push("---");
@@ -801,9 +814,13 @@
     const nextStatus = {};
     const nextMeta = {};
     Object.keys(remoteMap).forEach((cntr) => {
-      nextStatus[cntr] = "done";
       const m = remoteMap[cntr];
-      if (Array.isArray(m)) nextMeta[cntr] = m;
+      if (m === "todo") {
+        nextStatus[cntr] = "todo";
+      } else {
+        nextStatus[cntr] = "done";
+        if (Array.isArray(m)) nextMeta[cntr] = m;
+      }
     });
     const prevKey = JSON.stringify(state.workStatus);
     const nextKey = JSON.stringify(nextStatus);
@@ -884,6 +901,10 @@
         state.workStatus[cntr] = "todo";
       } else {
         delete state.workStatus[cntr];
+      }
+      if (state.pastDone && state.pastDone[cntr]) {
+        delete state.pastDone[cntr];
+        try { localStorage.setItem(STORAGE_PAST_DONE, JSON.stringify(state.pastDone)); } catch (_) {}
       }
       delete state.workMeta[cntr];
     }
@@ -1100,7 +1121,7 @@
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "현황")}</strong> ${c.sheet1_rows}건 · ${escapeHtml(c.sheet1_updated_at)}</span>` +
       `<span class="meta-item"><strong>센터 피벗(新)</strong> ${c.sheet2_rows}건 · ${escapeHtml(c.sheet2_updated_at)}</span>` +
-      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v44</span>`;
+      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v45</span>`;
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = "당일&긴급";
     const doneChip = el.filterChips.querySelector('[data-filter="done"]');
