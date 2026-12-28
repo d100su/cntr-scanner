@@ -1158,7 +1158,7 @@
     const todoCnt = state.rows.reduce((acc, r) => acc + (isDone(r[0], r) ? 0 : 1), 0);
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "컨테이너_작업DB")}</strong> · ${escapeHtml(c.sheet1_updated_at)}</span>` +
-      `<span class="meta-item">토탈 <strong>${uniqueCount()}</strong>건 · 완료 <strong>${doneCnt}</strong> · 미작업 <strong>${todoCnt}</strong> · v51</span>`;
+      `<span class="meta-item">토탈 <strong>${uniqueCount()}</strong>건 · 완료 <strong>${doneCnt}</strong> · 미작업 <strong>${todoCnt}</strong> · v52</span>`;
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = "당일&긴급";
     const doneChip = el.filterChips.querySelector('[data-filter="done"]');
