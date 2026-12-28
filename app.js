@@ -509,14 +509,20 @@
 
   function renderWorkSummary() {
     if (!el.remainPill) return;
-    const stats = computeRemainStats();
-    if (!stats.hasSheet1) {
+    let totRemain = null;
+    if (typeof remainState !== "undefined" && remainState && Array.isArray(remainState.days)) {
+      totRemain = remainState.days.reduce((sum, d) => sum + (Number(d.remain_count) || 0), 0);
+    } else {
+      const stats = computeRemainStats();
+      if (stats.hasSheet1) totRemain = stats.totRemain;
+    }
+    if (totRemain === null) {
       el.remainPill.className = "remain-pill is-empty";
-      el.remainPill.textContent = "당일 없음";
+      el.remainPill.textContent = "집계 중";
       return;
     }
-    el.remainPill.className = "remain-pill" + (stats.totRemain === 0 ? " is-zero" : "");
-    el.remainPill.textContent = `${stats.totRemain} / ${stats.totAll}`;
+    el.remainPill.className = "remain-pill" + (totRemain === 0 ? " is-zero" : "");
+    el.remainPill.textContent = `${totRemain}건`;
   }
 
   const STORAGE_REMAIN_DAYS = "cntr_remain_days_v1";
@@ -592,6 +598,7 @@
         throw new Error("Code.gs 업데이트 필요");
       }
       remainState.days = data.days;
+      renderWorkSummary();
       remainState.updatedAt = String(data.updated_at || "");
       remainState.error = "";
       saveRemainDaysCache(data.days, remainState.updatedAt);
@@ -1121,7 +1128,7 @@
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "현황")}</strong> ${c.sheet1_rows}건 · ${escapeHtml(c.sheet1_updated_at)}</span>` +
       `<span class="meta-item"><strong>센터 피벗(新)</strong> ${c.sheet2_rows}건 · ${escapeHtml(c.sheet2_updated_at)}</span>` +
-      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v46</span>`;
+      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v47</span>`;
     const todoCnt = state.rows.reduce((acc, r) => acc + (isDone(r[0], r) ? 0 : 1), 0);
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = "당일&긴급";
