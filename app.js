@@ -71,6 +71,7 @@
     remainModalBody: document.getElementById("remainModalBody"),
     closeRemainModalBtn: document.getElementById("closeRemainModalBtn"),
     confirmRemainCloseBtn: document.getElementById("confirmRemainCloseBtn"),
+    refreshRemainBtn: document.getElementById("refreshRemainBtn"),
     copyRemainBtn: document.getElementById("copyRemainBtn"),
     resultCount: document.getElementById("resultCount"),
     resultList: document.getElementById("resultList"),
@@ -521,6 +522,7 @@
   const STORAGE_REMAIN_DAYS = "cntr_remain_days_v1";
   const remainState = {
     days: null,
+    updatedAt: "",
     loading: false,
     inFlight: false,
     error: "",
@@ -534,30 +536,37 @@
       const parsed = JSON.parse(raw);
       if (parsed && Array.isArray(parsed.days) && parsed.days.length > 0) {
         remainState.days = parsed.days;
+        if (typeof parsed.updatedAt === "string") remainState.updatedAt = parsed.updatedAt;
       }
     } catch (_) {}
   }
 
-  function saveRemainDaysCache(days) {
+  function saveRemainDaysCache(days, updatedAt) {
     try {
-      localStorage.setItem(STORAGE_REMAIN_DAYS, JSON.stringify({ days, savedAt: Date.now() }));
+      localStorage.setItem(STORAGE_REMAIN_DAYS, JSON.stringify({ days, updatedAt: updatedAt || "", savedAt: Date.now() }));
     } catch (_) {}
   }
 
-  async function fetchRemainDays(silent) {
+  async function fetchRemainDays(silent, force) {
     const scriptUrl = (state.cfg.apps_script_url || "").trim();
     if (!scriptUrl || remainState.inFlight) return;
     remainState.inFlight = true;
+    if (el.refreshRemainBtn) {
+      el.refreshRemainBtn.disabled = true;
+      el.refreshRemainBtn.textContent = force ? "갱신 중…" : "확인 중…";
+    }
     if (!silent) {
       remainState.loading = true;
       remainState.error = "";
       renderRemainModalContent();
     }
+    const timeoutMs = force ? 35000 : 12000;
     const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
-    const timer = ctrl ? setTimeout(() => ctrl.abort(), 12000) : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
     try {
       const sep = scriptUrl.includes("?") ? "&" : "?";
-      const res = await fetch(`${scriptUrl}${sep}mode=remain_days&days=4&_=${Date.now()}`, {
+      const forceParam = force ? "&force=1" : "";
+      const res = await fetch(`${scriptUrl}${sep}mode=remain_days&days=4${forceParam}&_=${Date.now()}`, {
         cache: "no-store",
         signal: ctrl ? ctrl.signal : undefined,
       });
@@ -567,18 +576,27 @@
         throw new Error("Code.gs 업데이트 필요");
       }
       remainState.days = data.days;
+      remainState.updatedAt = String(data.updated_at || "");
       remainState.error = "";
-      saveRemainDaysCache(data.days);
+      saveRemainDaysCache(data.days, remainState.updatedAt);
       if (remainState.activeIdx >= remainState.days.length) remainState.activeIdx = -1;
+      if (force) showToast("남은 물량 최신 시트로 갱신했어요");
     } catch (err) {
       const isTimeout = err && err.name === "AbortError";
       if (!silent || !remainState.days) {
-        remainState.error = isTimeout ? "응답 지연 (12초 초과)" : (err && err.message ? err.message : "조회 실패");
+        remainState.error = isTimeout
+          ? `응답 지연 (${Math.round(timeoutMs / 1000)}초 초과)`
+          : (err && err.message ? err.message : "조회 실패");
       }
+      if (force) showToast("갱신 실패 · 잠시 후 다시 눌러 주세요");
     } finally {
       if (timer) clearTimeout(timer);
       remainState.inFlight = false;
       remainState.loading = false;
+      if (el.refreshRemainBtn) {
+        el.refreshRemainBtn.disabled = false;
+        el.refreshRemainBtn.textContent = "🔄 새로고침";
+      }
       renderRemainModalContent();
     }
   }
@@ -707,7 +725,8 @@
     const stats = active.stats;
     if (el.remainModalSub) {
       const blTxt = stats.blankCount > 0 ? ` · 번호미정 ${stats.blankCount}건 포함` : "";
-      el.remainModalSub.textContent = `${active.sheetName} 기준 · C열 색 반영${blTxt}`;
+      const updTxt = remainState.updatedAt ? ` · 갱신 ${remainState.updatedAt}` : "";
+      el.remainModalSub.textContent = `${active.sheetName} 기준 · C열 색 반영${blTxt}${updTxt}`;
     }
     const errNote = remainState.error
       ? `<div class="remain-empty" style="padding:8px 0;font-size:12px;">과거 3일치 조회 대기 (${escapeHtml(remainState.error)})</div>`
@@ -1081,7 +1100,7 @@
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "현황")}</strong> ${c.sheet1_rows}건 · ${escapeHtml(c.sheet1_updated_at)}</span>` +
       `<span class="meta-item"><strong>센터 피벗(新)</strong> ${c.sheet2_rows}건 · ${escapeHtml(c.sheet2_updated_at)}</span>` +
-      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v43</span>`;
+      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v44</span>`;
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = "당일&긴급";
     const doneChip = el.filterChips.querySelector('[data-filter="done"]');
@@ -2369,6 +2388,11 @@
       closeRemainModal();
       renderWorkSummary();
       renderResults();
+    });
+  }
+  if (el.refreshRemainBtn) {
+    el.refreshRemainBtn.addEventListener("click", () => {
+      fetchRemainDays(false, true);
     });
   }
   if (el.copyRemainBtn) {
