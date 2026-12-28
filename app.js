@@ -1158,7 +1158,7 @@
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "현황")}</strong> ${c.sheet1_rows}건 · ${escapeHtml(c.sheet1_updated_at)}</span>` +
       `<span class="meta-item"><strong>센터 피벗(新)</strong> ${c.sheet2_rows}건 · ${escapeHtml(c.sheet2_updated_at)}</span>` +
-      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v48</span>`;
+      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v49</span>`;
     const todoCnt = state.rows.reduce((acc, r) => acc + (isDone(r[0], r) ? 0 : 1), 0);
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = "당일&긴급";
@@ -1189,7 +1189,12 @@
       const done = isDone(cntr, r);
       const dateCls = isToday ? "date-tag is-today" : isUrgent ? "date-tag is-urgent" : "date-tag";
       const isPivotX = Number(r[6]) !== 1 && String(r[9] || "").toUpperCase() === "X";
-      const srcShort = `${source}${rowNum ? ` (${rowNum}행)` : ""}${isPivotX ? " · X" : ""}`;
+      const cleanSrc = String(source || "").trim();
+      const hasRowTag = rowNum && cleanSrc.includes(`(${rowNum}행)`);
+      const srcShort = `${cleanSrc}${rowNum && !hasRowTag ? ` (${rowNum}행)` : ""}${isPivotX ? " · X" : ""}`;
+      const srcHtml = srcShort.includes("/")
+        ? srcShort.split("/").map((p) => escapeHtml(p.trim())).join("<br>")
+        : escapeHtml(srcShort);
       const plain = `${cntr} | ${line || "(공란)"} | ${isToday ? "🟡 " : isUrgent ? "🔴 " : ""}${shipDate || "-"} | ${yard || "-"} | ${workType || "-"} | ${done ? "완" : "미작업"} | ${srcShort}`;
       const delCell = showDelete
         ? `<td><button class="row-del-btn" type="button" data-del="${escapeHtml(cntr)}" aria-label="${escapeHtml(cntr)} 삭제">×</button></td>`
@@ -1198,7 +1203,7 @@
         `<tr class="${done ? "is-done" : ""}">` +
           `<td class="cell-cntr" data-copy="${escapeHtml(plain)}" data-cntr="${escapeHtml(cntr)}">` +
             `<span class="cntr-code">${escapeHtml(cntr)}</span>` +
-            `<span class="src-sub">${escapeHtml(srcShort)}</span>` +
+            `<span class="src-sub">${srcHtml}</span>` +
           `</td>` +
           `<td><span class="line-tag">${escapeHtml(line || "-")}</span></td>` +
           `<td><span class="${dateCls}">${escapeHtml(shipDate || "-")}</span></td>` +
