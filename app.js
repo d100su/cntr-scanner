@@ -1081,7 +1081,7 @@
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "현황")}</strong> ${c.sheet1_rows}건 · ${escapeHtml(c.sheet1_updated_at)}</span>` +
       `<span class="meta-item"><strong>센터 피벗(新)</strong> ${c.sheet2_rows}건 · ${escapeHtml(c.sheet2_updated_at)}</span>` +
-      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v42</span>`;
+      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v43</span>`;
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = "당일&긴급";
     const doneChip = el.filterChips.querySelector('[data-filter="done"]');
@@ -1704,27 +1704,38 @@
   }
 
   async function openCameraStreamWithFallback(overrideDeviceId) {
+    // 자동 스캔 시작 시 항상 후면 주 카메라 우선 (이전에 저장된 facing:user 무시)
     let savedId = "";
     try { savedId = localStorage.getItem(STORAGE_CAM_ID) || ""; } catch (_) {}
     if (!overrideDeviceId && savedId === "facing:user") {
-      try {
-        return await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { exact: "user" }, width: { ideal: 1280 }, height: { ideal: 720 } },
-          audio: false,
-        });
-      } catch (_) {
-        try {
-          return await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" }, audio: false });
-        } catch (__) {}
-      }
+      try { localStorage.removeItem(STORAGE_CAM_ID); } catch (_) {}
+      savedId = "";
     }
+    const isFrontStream = (stream) => {
+      try {
+        const vt = stream && stream.getVideoTracks ? stream.getVideoTracks()[0] : null;
+        if (!vt) return false;
+        const st = vt.getSettings ? vt.getSettings() : {};
+        if (st.facingMode === "user") return true;
+        if (/front|user|전면|selfie/i.test(String(vt.label || ""))) return true;
+      } catch (_) {}
+      return false;
+    };
+    const stopStreamQuietly = (stream) => {
+      try {
+        if (stream && stream.getTracks) stream.getTracks().forEach((t) => t.stop());
+      } catch (_) {}
+    };
     const preferredId = String(overrideDeviceId || (savedId.startsWith("facing:") ? "" : savedId) || "").trim();
     if (preferredId) {
       try {
-        return await navigator.mediaDevices.getUserMedia({
+        const s = await navigator.mediaDevices.getUserMedia({
           video: { deviceId: { exact: preferredId } },
           audio: false,
         });
+        if (overrideDeviceId || !isFrontStream(s)) return s;
+        stopStreamQuietly(s);
+        try { localStorage.removeItem(STORAGE_CAM_ID); } catch (_) {}
       } catch (err) {
         if (err && (err.name === "NotAllowedError" || err.name === "PermissionDeniedError")) {
           throw err;
@@ -1735,43 +1746,95 @@
       }
     }
 
+    let lastErr = null;
+    // 1) enumerateDevices()로 후면 주 카메라 라벨 탐색 (광각·접사·전면 제외)
+    try {
+      if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const videos = devices.filter((d) => d.kind === "videoinput" && d.deviceId);
+        let backCams = videos.filter((d) => /back|rear|environment|후면/i.test(d.label || ""));
+        if (backCams.length > 1) {
+          backCams.sort((a, b) => {
+            const score = (lbl) => {
+              const s = String(lbl || "");
+              let v = 0;
+              if (/camera2\s*0|main|wide|주|표준/i.test(s) && !/ultra|macro|tele|depth|0\.5|초광각|접사/i.test(s)) v += 10;
+              if (/ultra|macro|tele|depth|0\.5|초광각|접사/i.test(s)) v -= 10;
+              return v;
+            };
+            return score(b.label) - score(a.label);
+          });
+        }
+        for (let i = 0; i < backCams.length; i++) {
+          try {
+            const s = await navigator.mediaDevices.getUserMedia({
+              video: { deviceId: { exact: backCams[i].deviceId } },
+              audio: false,
+            });
+            try { localStorage.setItem(STORAGE_CAM_ID, "facing:environment"); } catch (_) {}
+            return s;
+          } catch (err) {
+            lastErr = err;
+            if (err && (err.name === "NotAllowedError" || err.name === "PermissionDeniedError")) {
+              throw err;
+            }
+          }
+        }
+      }
+    } catch (err) {
+      lastErr = err;
+      if (err && (err.name === "NotAllowedError" || err.name === "PermissionDeniedError")) {
+        throw err;
+      }
+    }
+
+    // 2) facingMode: exact -> ideal 순 시도 (전면으로 잘못 열리면 폐기)
     const attempts = [
-      // 1) 갤럭시 크롬/삼성 인터넷에서 후면 카메라 강제 지정 (exact)
       { video: { facingMode: { exact: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
       { video: { facingMode: { exact: "environment" } }, audio: false },
-      // 2) 일반 후면 지정
       { video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
       { video: { facingMode: "environment" }, audio: false },
     ];
-    let lastErr = null;
+    let fallbackFrontStream = null;
     for (let i = 0; i < attempts.length; i++) {
       try {
-        return await navigator.mediaDevices.getUserMedia(attempts[i]);
+        const s = await navigator.mediaDevices.getUserMedia(attempts[i]);
+        if (!isFrontStream(s)) {
+          try { localStorage.setItem(STORAGE_CAM_ID, "facing:environment"); } catch (_) {}
+          return s;
+        }
+        if (!fallbackFrontStream) fallbackFrontStream = s;
+        else stopStreamQuietly(s);
       } catch (err) {
         lastErr = err;
-        // Stop immediately on explicit permission denial
         if (err && (err.name === "NotAllowedError" || err.name === "PermissionDeniedError")) {
+          if (fallbackFrontStream) stopStreamQuietly(fallbackFrontStream);
           throw err;
         }
       }
     }
-    // 3) enumerateDevices()로 후면 카메라 라벨(back/rear/environment/후면) 직접 탐색 후 deviceId로 오픈
+
+    // 3) 스트림 획득 후 라벨이 풀리는 기기 대비 재탐색
+    if (fallbackFrontStream) stopStreamQuietly(fallbackFrontStream);
     try {
       if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
         const devices = await navigator.mediaDevices.enumerateDevices();
-        const videos = devices.filter((d) => d.kind === "videoinput");
-        const backCam = videos.find((d) => /back|rear|environment|후면/i.test(d.label || "")) ||
-          (videos.length > 1 ? videos[videos.length - 1] : null);
+        const videos = devices.filter((d) => d.kind === "videoinput" && d.deviceId);
+        const backCam = videos.find((d) => /back|rear|environment|후면/i.test(d.label || "") && !/ultra|macro|tele|depth|0\.5|초광각|접사/i.test(d.label || "")) ||
+          videos.find((d) => /back|rear|environment|후면/i.test(d.label || ""));
         if (backCam && backCam.deviceId) {
-          return await navigator.mediaDevices.getUserMedia({
+          const s = await navigator.mediaDevices.getUserMedia({
             video: { deviceId: { exact: backCam.deviceId } },
             audio: false,
           });
+          try { localStorage.setItem(STORAGE_CAM_ID, "facing:environment"); } catch (_) {}
+          return s;
         }
       }
     } catch (err) {
       lastErr = err;
     }
+
     // 4) 최후의 수단 (카메라 1개뿐인 기기 등)
     try {
       return await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
