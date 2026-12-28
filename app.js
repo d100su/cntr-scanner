@@ -507,6 +507,31 @@
     return computeRemainStatsForRows(statusRows, true, state.blankRows);
   }
 
+  function normShipDateStr(val) {
+    if (val === null || val === undefined) return "";
+    const s = String(val).trim();
+    if (!s) return "";
+    const m1 = s.match(/^(\d{1,2})\/(\d{1,2})$/);
+    if (m1) return `${m1[1].padStart(2, "0")}/${m1[2].padStart(2, "0")}`;
+    const m2 = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (m2) return `${m2[2].padStart(2, "0")}/${m2[3].padStart(2, "0")}`;
+    const monMap = { Jan:"01", Feb:"02", Mar:"03", Apr:"04", May:"05", Jun:"06", Jul:"07", Aug:"08", Sep:"09", Oct:"10", Nov:"11", Dec:"12" };
+    const m3 = s.match(/\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{1,2})\s+\d{4}/);
+    if (m3) return `${monMap[m3[1]]}/${m3[2].padStart(2, "0")}`;
+    const m4 = s.match(/(\d{1,2})\/(\d{1,2})/);
+    return m4 ? `${m4[1].padStart(2, "0")}/${m4[2].padStart(2, "0")}` : s;
+  }
+
+  function normalizeDbRows(list) {
+    if (!Array.isArray(list)) return [];
+    return list.map((r) => {
+      if (!Array.isArray(r)) return r;
+      const copy = r.slice();
+      if (copy.length > 2) copy[2] = normShipDateStr(copy[2]);
+      return copy;
+    });
+  }
+
   function renderWorkSummary() {
     if (!el.remainPill) return;
     let totRemain = null;
@@ -603,7 +628,12 @@
       remainState.error = "";
       saveRemainDaysCache(data.days, remainState.updatedAt);
       if (remainState.activeIdx >= remainState.days.length) remainState.activeIdx = -1;
-      if (force) showToast(syncMsg || "DB 최신 상태로 갱신했어요");
+      if (force) {
+        showToast(syncMsg || "DB 최신 상태로 갱신했어요");
+        if (typeof refreshAll === "function") {
+          setTimeout(() => { refreshAll(); }, 150);
+        }
+      }
     } catch (err) {
       const isTimeout = err && err.name === "AbortError";
       if (!silent || !remainState.days) {
@@ -1128,7 +1158,7 @@
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "현황")}</strong> ${c.sheet1_rows}건 · ${escapeHtml(c.sheet1_updated_at)}</span>` +
       `<span class="meta-item"><strong>센터 피벗(新)</strong> ${c.sheet2_rows}건 · ${escapeHtml(c.sheet2_updated_at)}</span>` +
-      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v47</span>`;
+      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v48</span>`;
     const todoCnt = state.rows.reduce((acc, r) => acc + (isDone(r[0], r) ? 0 : 1), 0);
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = "당일&긴급";
@@ -1150,7 +1180,8 @@
     const delHead = showDelete ? `<th></th>` : "";
     const urgentSet = getUrgentDateSet();
     const body = listRows.map((r) => {
-      const [cntr, line, shipDate, yard, source, rowNum] = r;
+      const [cntr, line, rawShipDate, yard, source, rowNum] = r;
+      const shipDate = normShipDateStr(rawShipDate);
       const rawWt = r[7] ? String(r[7]).trim() : "";
       const workType = /^\d{2}\/\d{2} \d{2}:\d{2}$/.test(rawWt) ? "" : rawWt;
       const isToday = shipDate === today;
@@ -1255,7 +1286,8 @@
     const out = [];
     for (let i = 0; i < sourcePool.length; i++) {
       const r = sourcePool[i];
-      const [cntr, , shipDate, yard] = r;
+      const [cntr, , rawShipDate, yard] = r;
+      const shipDate = normShipDateStr(rawShipDate);
       if (wtF) {
         if (Number(r[6]) !== 1) continue;
         if (wtF.includes("|")) {
@@ -1326,8 +1358,8 @@
       setBanner("info", qPrefix ? `${qPrefix} 중...` : "구글 드라이브(Apps Script)에서 최신 시트를 자동으로 불러오는 중...");
       try {
         const data = await fetchFromAppsScript(scriptUrl);
-        state.rows = Array.isArray(data.rows) ? data.rows : [];
-        state.blankRows = Array.isArray(data.blank_rows) ? data.blank_rows : [];
+        state.rows = normalizeDbRows(data.rows);
+        state.blankRows = normalizeDbRows(data.blank_rows);
         const s1 = data.sheet1 || null;
         const s2 = data.sheet2 || {};
         const ts = data.updated_at || nowStamp();
