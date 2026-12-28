@@ -1121,11 +1121,14 @@
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "현황")}</strong> ${c.sheet1_rows}건 · ${escapeHtml(c.sheet1_updated_at)}</span>` +
       `<span class="meta-item"><strong>센터 피벗(新)</strong> ${c.sheet2_rows}건 · ${escapeHtml(c.sheet2_updated_at)}</span>` +
-      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v45</span>`;
+      `<span class="meta-item">고유 <strong>${uniqueCount()}</strong>개 · 오늘 ${escapeHtml(today)} · 완료 <strong>${doneCnt}</strong>건 · v46</span>`;
+    const todoCnt = state.rows.reduce((acc, r) => acc + (isDone(r[0], r) ? 0 : 1), 0);
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = "당일&긴급";
     const doneChip = el.filterChips.querySelector('[data-filter="done"]');
     if (doneChip) doneChip.textContent = doneCnt > 0 ? `완료 ${doneCnt}` : "완료";
+    const todoChip = el.filterChips.querySelector('[data-filter="todo"]');
+    if (todoChip) todoChip.textContent = todoCnt > 0 ? `미작업 ${todoCnt}` : "미작업";
     renderWorkSummary();
   }
 
@@ -1267,7 +1270,7 @@
       if (f === "done" && !isDone(cntr, r)) continue;
       if (f === "todo" && isDone(cntr, r)) continue;
       if ((f === "광양" || f === "부산" || f === "북항") && yard !== f) continue;
-      if (tokens.length > 0 && !tokens.some((t) => cntr.includes(t))) continue;
+      if (tokens.length > 0 && !tokens.some((t) => cntr.includes(t) || String(r[10] || "").toUpperCase().includes(t))) continue;
       out.push(r);
     }
 
@@ -1278,9 +1281,7 @@
     const limit = state.query.trim() ? 150 : 80;
     const shown = out.slice(0, limit);
     const suffix = out.length > shown.length ? ` (상위 ${shown.length}건)` : "";
-    el.resultCount.innerHTML = (f === "today" && !hasPivotXCol && state.rows.length > 0)
-      ? `<strong>${out.length}</strong>건${suffix} <span style="color:#92400e;font-size:12px;">(풀리스트 X 필터: Code.gs 업데이트 필요)</span>`
-      : `<strong>${out.length}</strong>건${suffix}`;
+    el.resultCount.innerHTML = `<strong>${out.length}</strong>건${suffix}`;
 
     if (out.length === 0) {
       const emptyMsg = f === "done"
