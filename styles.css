@@ -812,7 +812,7 @@ body {
 }
 .history-tab.is-active {
   background: var(--card, #ffffff);
-  color: var(--fg, #0f172a);
+  color: var(--text, #0f172a);
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.10);
 }
 .history-tab.is-active .ht-cnt {

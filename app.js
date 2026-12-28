@@ -1158,7 +1158,7 @@
     const todoCnt = state.rows.reduce((acc, r) => acc + (isDone(r[0], r) ? 0 : 1), 0);
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "컨테이너_작업DB")}</strong> · ${escapeHtml(c.sheet1_updated_at)}</span>` +
-      `<span class="meta-item">토탈 <strong>${uniqueCount()}</strong>건 · 완료 <strong>${doneCnt}</strong> · 미작업 <strong>${todoCnt}</strong> · v50</span>`;
+      `<span class="meta-item">토탈 <strong>${uniqueCount()}</strong>건 · 완료 <strong>${doneCnt}</strong> · 미작업 <strong>${todoCnt}</strong> · v51</span>`;
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = "당일&긴급";
     const doneChip = el.filterChips.querySelector('[data-filter="done"]');
@@ -1359,7 +1359,7 @@
 
     const scriptUrl = (state.cfg.apps_script_url || "").trim();
     if (scriptUrl) {
-      setBanner("info", qPrefix ? `${qPrefix} 중...` : "구글 드라이브(Apps Script)에서 최신 시트를 자동으로 불러오는 중...");
+      setBanner("info", qPrefix ? `${qPrefix} 중...` : "컨테이너_작업DB에서 최신 데이터를 불러오는 중...");
       try {
         const data = await fetchFromAppsScript(scriptUrl);
         state.rows = normalizeDbRows(data.rows);
@@ -1392,12 +1392,12 @@
         renderMeta();
         renderResults();
         if (s1 && s1.name) {
-          setBanner("ok", `${qPrefix || "자동 갱신"} 완료! ${state.cfg.sheet1_label} ${state.cfg.sheet1_rows}건 · 센터 피벗(新) ${state.cfg.sheet2_rows}건`);
-          showToast(quarterLabel ? `${quarterLabel} 시트 자동 갱신 완료` : "최신 시트 자동 반영 완료");
+          setBanner("ok", `${qPrefix || "자동 갱신"} 완료! ${state.cfg.sheet1_label} ${state.cfg.sheet1_rows}건`);
+          showToast(quarterLabel ? `${quarterLabel} DB 자동 갱신 완료` : "최신 DB 반영 완료");
         } else {
-          const emptyMsg = isWeekendKst() ? "당일 현황 없음(주말/공휴일)" : "당일 현황 시트 미확인";
-          setBanner("ok", `${qPrefix ? qPrefix + " · " : ""}${emptyMsg} · 센터 피벗(新) ${state.cfg.sheet2_rows}건만 갱신 완료`);
-          showToast(quarterLabel ? `${quarterLabel} 풀리스트 자동 갱신 완료` : "풀리스트만 갱신 완료");
+          const emptyMsg = isWeekendKst() ? "당일 현황 없음(주말/공휴일)" : "DB 조회 완료";
+          setBanner("ok", `${qPrefix ? qPrefix + " · " : ""}${emptyMsg} · ${state.rows.length}건`);
+          showToast(quarterLabel ? `${quarterLabel} DB 갱신 완료` : "DB 갱신 완료");
         }
         state.busy = false;
         el.refreshBtn.disabled = false;
