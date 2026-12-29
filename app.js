@@ -522,6 +522,40 @@
     return m4 ? `${m4[1].padStart(2, "0")}/${m4[2].padStart(2, "0")}` : s;
   }
 
+  function syncSavedListsWithDb() {
+    if (!Array.isArray(state.rows) || state.rows.length === 0) return;
+    const byId = {};
+    for (let i = 0; i < state.rows.length; i++) {
+      const r = state.rows[i];
+      if (r && r[0]) byId[String(r[0]).toUpperCase()] = r;
+    }
+    const patch = (arr) => {
+      if (!Array.isArray(arr)) return arr;
+      let dirty = false;
+      const next = arr.map((it) => {
+        if (!it || !it[0]) return it;
+        const latest = byId[String(it[0]).toUpperCase()];
+        if (!latest) return it;
+        if (it[2] !== latest[2] || it[3] !== latest[3] || it[4] !== latest[4] || it[7] !== latest[7]) {
+          dirty = true;
+          return latest.slice();
+        }
+        return it;
+      });
+      return dirty ? next : arr;
+    };
+    const nextRecent = patch(state.recent);
+    const nextToday = patch(state.todaySearch);
+    if (nextRecent !== state.recent) {
+      state.recent = nextRecent;
+      try { localStorage.setItem(STORAGE_RECENT, JSON.stringify(state.recent)); } catch (_) {}
+    }
+    if (nextToday !== state.todaySearch) {
+      state.todaySearch = nextToday;
+      saveTodaySearchStorage();
+    }
+  }
+
   function normalizeDbRows(list) {
     if (!Array.isArray(list)) return [];
     return list.map((r) => {
@@ -1158,7 +1192,7 @@
     const todoCnt = state.rows.reduce((acc, r) => acc + (isDone(r[0], r) ? 0 : 1), 0);
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "컨테이너_작업DB")}</strong> · ${escapeHtml(c.sheet1_updated_at)}</span>` +
-      `<span class="meta-item">토탈 <strong>${uniqueCount()}</strong>건 · 완료 <strong>${doneCnt}</strong> · 미작업 <strong>${todoCnt}</strong> · v52</span>`;
+      `<span class="meta-item">토탈 <strong>${uniqueCount()}</strong>건 · 완료 <strong>${doneCnt}</strong> · 미작업 <strong>${todoCnt}</strong> · v53</span>`;
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = "당일&긴급";
     const doneChip = el.filterChips.querySelector('[data-filter="done"]');
@@ -1233,6 +1267,7 @@
 
     if (isIdle) {
       ensureTodaySearchFresh();
+      syncSavedListsWithDb();
       const isTodayTab = state.historyTab === "today";
       const list = isTodayTab ? state.todaySearch : state.recent;
       el.resultCount.innerHTML = isTodayTab
@@ -1339,8 +1374,10 @@
     el.resultList.innerHTML = buildTableHtml(shown, today, false);
   }
 
-  async function fetchFromAppsScript(scriptUrl) {
-    const res = await fetch(scriptUrl, { redirect: "follow" });
+  async function fetchFromAppsScript(scriptUrl, forceFresh) {
+    const sep = scriptUrl.includes("?") ? "&" : "?";
+    const reqUrl = forceFresh ? `${scriptUrl}${sep}force=1&_=${Date.now()}` : `${scriptUrl}${sep}_=${Date.now()}`;
+    const res = await fetch(reqUrl, { redirect: "follow", cache: "no-store" });
     if (!res.ok) throw new Error(`Apps Script 응답 오류 (${res.status})`);
     const data = await res.json();
     if (!data || !data.ok) {
@@ -1361,9 +1398,10 @@
     if (scriptUrl) {
       setBanner("info", qPrefix ? `${qPrefix} 중...` : "컨테이너_작업DB에서 최신 데이터를 불러오는 중...");
       try {
-        const data = await fetchFromAppsScript(scriptUrl);
+        const data = await fetchFromAppsScript(scriptUrl, !quarterLabel);
         state.rows = normalizeDbRows(data.rows);
         state.blankRows = normalizeDbRows(data.blank_rows);
+        syncSavedListsWithDb();
         const s1 = data.sheet1 || null;
         const s2 = data.sheet2 || {};
         const ts = data.updated_at || nowStamp();
