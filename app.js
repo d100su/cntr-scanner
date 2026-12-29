@@ -1192,7 +1192,7 @@
     const todoCnt = state.rows.reduce((acc, r) => acc + (isDone(r[0], r) ? 0 : 1), 0);
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "컨테이너_작업DB")}</strong> · ${escapeHtml(c.sheet1_updated_at)}</span>` +
-      `<span class="meta-item">토탈 <strong>${uniqueCount()}</strong>건 · 완료 <strong>${doneCnt}</strong> · 미작업 <strong>${todoCnt}</strong> · v53</span>`;
+      `<span class="meta-item">토탈 <strong>${uniqueCount()}</strong>건 · 완료 <strong>${doneCnt}</strong> · 미작업 <strong>${todoCnt}</strong> · v54</span>`;
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = "당일&긴급";
     const doneChip = el.filterChips.querySelector('[data-filter="done"]');
@@ -1848,14 +1848,43 @@
         if (stream && stream.getTracks) stream.getTracks().forEach((t) => t.stop());
       } catch (_) {}
     };
+    const enhanceCameraTrack = async (stream) => {
+      try {
+        const vt = stream && stream.getVideoTracks ? stream.getVideoTracks()[0] : null;
+        if (!vt || !vt.applyConstraints) return stream;
+        const caps = vt.getCapabilities ? (vt.getCapabilities() || {}) : {};
+        const adv = [];
+        if (Array.isArray(caps.focusMode) && caps.focusMode.includes("continuous")) {
+          adv.push({ focusMode: "continuous" });
+        }
+        if (Array.isArray(caps.exposureMode) && caps.exposureMode.includes("continuous")) {
+          adv.push({ exposureMode: "continuous" });
+        }
+        if (Array.isArray(caps.whiteBalanceMode) && caps.whiteBalanceMode.includes("continuous")) {
+          adv.push({ whiteBalanceMode: "continuous" });
+        }
+        if (adv.length > 0) {
+          await vt.applyConstraints({ advanced: adv });
+        }
+      } catch (_) {}
+      return stream;
+    };
     const preferredId = String(overrideDeviceId || (savedId.startsWith("facing:") ? "" : savedId) || "").trim();
     if (preferredId) {
       try {
-        const s = await navigator.mediaDevices.getUserMedia({
-          video: { deviceId: { exact: preferredId } },
-          audio: false,
-        });
-        if (overrideDeviceId || !isFrontStream(s)) return s;
+        let s = null;
+        try {
+          s = await navigator.mediaDevices.getUserMedia({
+            video: { deviceId: { exact: preferredId }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+            audio: false,
+          });
+        } catch (_) {
+          s = await navigator.mediaDevices.getUserMedia({
+            video: { deviceId: { exact: preferredId } },
+            audio: false,
+          });
+        }
+        if (overrideDeviceId || !isFrontStream(s)) return await enhanceCameraTrack(s);
         stopStreamQuietly(s);
         try { localStorage.removeItem(STORAGE_CAM_ID); } catch (_) {}
       } catch (err) {
@@ -1889,12 +1918,20 @@
         }
         for (let i = 0; i < backCams.length; i++) {
           try {
-            const s = await navigator.mediaDevices.getUserMedia({
-              video: { deviceId: { exact: backCams[i].deviceId } },
-              audio: false,
-            });
+            let s = null;
+            try {
+              s = await navigator.mediaDevices.getUserMedia({
+                video: { deviceId: { exact: backCams[i].deviceId }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+                audio: false,
+              });
+            } catch (_) {
+              s = await navigator.mediaDevices.getUserMedia({
+                video: { deviceId: { exact: backCams[i].deviceId } },
+                audio: false,
+              });
+            }
             try { localStorage.setItem(STORAGE_CAM_ID, "facing:environment"); } catch (_) {}
-            return s;
+            return await enhanceCameraTrack(s);
           } catch (err) {
             lastErr = err;
             if (err && (err.name === "NotAllowedError" || err.name === "PermissionDeniedError")) {
@@ -1912,8 +1949,10 @@
 
     // 2) facingMode: exact -> ideal 순 시도 (전면으로 잘못 열리면 폐기)
     const attempts = [
+      { video: { facingMode: { exact: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false },
       { video: { facingMode: { exact: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
       { video: { facingMode: { exact: "environment" } }, audio: false },
+      { video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false },
       { video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
       { video: { facingMode: "environment" }, audio: false },
     ];
@@ -1923,7 +1962,7 @@
         const s = await navigator.mediaDevices.getUserMedia(attempts[i]);
         if (!isFrontStream(s)) {
           try { localStorage.setItem(STORAGE_CAM_ID, "facing:environment"); } catch (_) {}
-          return s;
+          return await enhanceCameraTrack(s);
         }
         if (!fallbackFrontStream) fallbackFrontStream = s;
         else stopStreamQuietly(s);
