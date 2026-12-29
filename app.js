@@ -468,7 +468,7 @@
       const size = is40ftRow(r) ? "40'" : "20'";
       const bucket = normalizeRemainBucket(r[7]);
       const target = size === "40'" ? map40 : map20;
-      const g = target.get(bucket) || { remain: 0, total: 0 };
+      const g = target.get(bucket) || { remain: 0, total: 0, remainRows: [] };
       g.total += 1;
       totAll += 1;
       const hasCntr = Boolean(r[0]);
@@ -476,6 +476,11 @@
       if (!done) {
         g.remain += 1;
         totRemain += 1;
+        g.remainRows.push({
+          row: r,
+          dateTag: "",
+          isBlank: !hasCntr || String(r[0]).startsWith("BLANK_") || String(r[0]).startsWith("DO_"),
+        });
       }
       target.set(bucket, g);
     }
@@ -483,11 +488,11 @@
       const out = [];
       BUCKET_ORDER.forEach((b) => {
         const g = m.get(b);
-        if (g && g.remain > 0) out.push({ label: b, remain: g.remain, total: g.total });
+        if (g && g.remain > 0) out.push({ label: b, remain: g.remain, total: g.total, remainRows: g.remainRows });
       });
       m.forEach((g, b) => {
         if (!BUCKET_ORDER.includes(b) && g.remain > 0) {
-          out.push({ label: b, remain: g.remain, total: g.total });
+          out.push({ label: b, remain: g.remain, total: g.total, remainRows: g.remainRows });
         }
       });
       return out;
@@ -592,6 +597,7 @@
     inFlight: false,
     error: "",
     activeIdx: -1, // -1 = 전체(4일 합계), 0..3 = D-day..D-3
+    expandedKey: "", // e.g. "20'|W"
   };
 
   function loadRemainDaysCache() {
@@ -718,10 +724,18 @@
         const size = is40ftRow(r) ? "40'" : "20'";
         const bucket = normalizeRemainBucket(r[7]);
         const target = size === "40'" ? map40 : map20;
-        const g = target.get(bucket) || { remain: 0, total: 0 };
+        const g = target.get(bucket) || { remain: 0, total: 0, remainRows: [] };
         g.total += 1;
-        const done = r[0] && isTodayEntry ? isDone(r[0], r) : Number(r[8]) === 1;
-        if (!done) g.remain += 1;
+        const hasCntr = Boolean(r[0]);
+        const done = hasCntr && isTodayEntry ? isDone(r[0], r) : Number(r[8]) === 1;
+        if (!done) {
+          g.remain += 1;
+          g.remainRows.push({
+            row: r,
+            dateTag: fmtSlashDate(d.date_tag),
+            isBlank: !hasCntr || String(r[0]).startsWith("BLANK_") || String(r[0]).startsWith("DO_"),
+          });
+        }
         target.set(bucket, g);
       }
     });
@@ -729,11 +743,11 @@
       const out = [];
       BUCKET_ORDER.forEach((b) => {
         const g = m.get(b);
-        if (g && g.remain > 0) out.push({ label: b, remain: g.remain, total: g.total });
+        if (g && g.remain > 0) out.push({ label: b, remain: g.remain, total: g.total, remainRows: g.remainRows });
       });
       m.forEach((g, b) => {
         if (!BUCKET_ORDER.includes(b) && g.remain > 0) {
-          out.push({ label: b, remain: g.remain, total: g.total });
+          out.push({ label: b, remain: g.remain, total: g.total, remainRows: g.remainRows });
         }
       });
       return out;
@@ -837,11 +851,41 @@
       const totalHtml = `<div class="remain-total-box"><span class="remain-total-label">${escapeHtml(active.label)} 남은 물량</span><span class="remain-total-val"><strong>${stats.totRemain}건</strong></span></div>`;
       const rowHtml = (size, it) => {
         const displayName = size === "40'" ? `40' ${it.label}` : it.label;
-        if (!active.isToday) {
-          return `<div class="remain-row-btn" style="cursor:default;"><span class="remain-row-name">${escapeHtml(displayName)}</span><span class="remain-row-count"><strong>${it.remain}개</strong></span></div>`;
-        }
         const key = `${size}|${it.label}`;
-        return `<button class="remain-row-btn" type="button" data-remain-filter="${escapeHtml(key)}"><span class="remain-row-name">${escapeHtml(displayName)}</span><span class="remain-row-count"><strong>${it.remain}개</strong></span></button>`;
+        const isExpanded = remainState.expandedKey === key;
+        const chev = isExpanded ? "▾" : "▸";
+        const btn =
+          `<button class="remain-row-btn${isExpanded ? " is-expanded" : ""}" type="button" data-remain-toggle="${escapeHtml(key)}" aria-expanded="${isExpanded}">` +
+            `<span class="remain-row-name">${escapeHtml(displayName)}</span>` +
+            `<span class="remain-row-count"><strong>${it.remain}개</strong> <span class="remain-row-chev">${chev}</span></span>` +
+          `</button>`;
+        if (!isExpanded) return btn;
+        const list = Array.isArray(it.remainRows) ? it.remainRows : [];
+        const itemsHtml = list.map((item) => {
+          const r = item.row || [];
+          const cntr = r[0] ? String(r[0]) : "";
+          const line = String(r[1] || "").trim() || "(공란)";
+          const sdate = normShipDateStr(r[2]) || "-";
+          const yard = String(r[3] || "").trim() || "-";
+          const src = String(r[4] || "").trim();
+          const rowNo = r[5] ? `${r[5]}행` : "";
+          const wt = cleanWorkType(r[7]) || it.label;
+          const cntrHtml = item.isBlank
+            ? `<span class="remain-item-blank">번호미정</span>`
+            : `<span class="remain-item-cntr">${escapeHtml(cntr)}</span>`;
+          const dateBadge = active.isTotal && item.dateTag
+            ? `<span class="remain-item-date">${escapeHtml(item.dateTag)}</span>`
+            : "";
+          const srcShort = src ? `${src}${rowNo ? ` (${rowNo})` : ""}` : rowNo;
+          return `<div class="remain-detail-item">` +
+            `<div class="remain-detail-top">${cntrHtml}<span class="wt-tag">${escapeHtml(wt)}</span><span class="remain-item-ship">${escapeHtml(sdate)}</span></div>` +
+            `<div class="remain-detail-sub">${dateBadge}<span>${escapeHtml(line)} · ${escapeHtml(yard)}${srcShort ? ` · ${escapeHtml(srcShort)}` : ""}</span></div>` +
+          `</div>`;
+        }).join("");
+        const jumpBtn = active.isToday
+          ? `<button class="remain-detail-jump" type="button" data-remain-filter="${escapeHtml(key)}">메인 목록에서 보기</button>`
+          : "";
+        return btn + `<div class="remain-detail-list">${itemsHtml || `<div class="remain-empty" style="padding:10px 0;font-size:12px;">표시할 항목이 없어요.</div>`}${jumpBtn}</div>`;
       };
       const sec20 = stats.items20.length > 0
         ? `<div class="remain-section"><div class="remain-sec-title">20' 일반</div>${stats.items20.map((it) => rowHtml("20'", it)).join("")}</div>`
@@ -1192,7 +1236,7 @@
     const todoCnt = state.rows.reduce((acc, r) => acc + (isDone(r[0], r) ? 0 : 1), 0);
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "컨테이너_작업DB")}</strong> · ${escapeHtml(c.sheet1_updated_at)}</span>` +
-      `<span class="meta-item">토탈 <strong>${uniqueCount()}</strong>건 · 완료 <strong>${doneCnt}</strong> · 미작업 <strong>${todoCnt}</strong> · v55</span>`;
+      `<span class="meta-item">토탈 <strong>${uniqueCount()}</strong>건 · 완료 <strong>${doneCnt}</strong> · 미작업 <strong>${todoCnt}</strong> · v56</span>`;
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = "당일&긴급";
     const doneChip = el.filterChips.querySelector('[data-filter="done"]');
@@ -2540,8 +2584,16 @@
         const idx = Number(dayBtn.dataset.remainDay);
         if (!Number.isNaN(idx)) {
           remainState.activeIdx = idx;
+          remainState.expandedKey = "";
           renderRemainModalContent();
         }
+        return;
+      }
+      const toggleBtn = e.target.closest("[data-remain-toggle]");
+      if (toggleBtn) {
+        const key = toggleBtn.dataset.remainToggle || "";
+        remainState.expandedKey = remainState.expandedKey === key ? "" : key;
+        renderRemainModalContent();
         return;
       }
       const btn = e.target.closest("[data-remain-filter]");
