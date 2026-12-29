@@ -1412,7 +1412,7 @@
     const todoCnt = state.rows.reduce((acc, r) => acc + (isDone(r[0], r) ? 0 : 1), 0);
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "컨테이너_작업DB")}</strong> · ${escapeHtml(c.sheet1_updated_at)}</span>` +
-      `<span class="meta-item">토탈 <strong>${uniqueCount()}</strong>건 · 완료 <strong>${doneCnt}</strong> · 미작업 <strong>${todoCnt}</strong> · v64</span>`;
+      `<span class="meta-item">토탈 <strong>${uniqueCount()}</strong>건 · 완료 <strong>${doneCnt}</strong> · 미작업 <strong>${todoCnt}</strong> · v65</span>`;
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = "당일&긴급";
     const doneChip = el.filterChips.querySelector('[data-filter="done"]');
@@ -1591,7 +1591,9 @@
         ? `아직 완료 처리된 컨테이너가 없어요.<br>검색 결과에서 <strong>미작업</strong>을 눌러 <strong>완</strong>으로 바꿔 보세요.`
         : state.rows.length === 0
           ? `아직 시트 데이터가 없어요.<br>상단 <strong>새로고침</strong>을 눌러 불러와 주세요.`
-          : `<strong>${escapeHtml(state.query || "선택 조건")}</strong>에 맞는 컨테이너가 없어요.`;
+          : f === "today" && tokens.length === 0 && !wtF
+            ? `당일&긴급 선적이 없습니다.`
+            : `<strong>${escapeHtml(state.query || "선택 조건")}</strong>에 맞는 컨테이너가 없어요.`;
       el.resultList.innerHTML = `<div class="empty">${emptyMsg}</div>`;
       return;
     }
