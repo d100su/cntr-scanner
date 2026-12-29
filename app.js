@@ -1319,7 +1319,7 @@
     const todoCnt = state.rows.reduce((acc, r) => acc + (isDone(r[0], r) ? 0 : 1), 0);
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "컨테이너_작업DB")}</strong> · ${escapeHtml(c.sheet1_updated_at)}</span>` +
-      `<span class="meta-item">토탈 <strong>${uniqueCount()}</strong>건 · 완료 <strong>${doneCnt}</strong> · 미작업 <strong>${todoCnt}</strong> · v58</span>`;
+      `<span class="meta-item">토탈 <strong>${uniqueCount()}</strong>건 · 완료 <strong>${doneCnt}</strong> · 미작업 <strong>${todoCnt}</strong> · v59</span>`;
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = "당일&긴급";
     const doneChip = el.filterChips.querySelector('[data-filter="done"]');
@@ -1759,6 +1759,7 @@
   let prevThumb = null;
   let livePassFlip = 0;
   let lastLiveAiAt = 0;
+  let stableSharpSince = 0;
 
   function stopAutoScan() {
     if (autoScanTimer) {
@@ -1767,6 +1768,7 @@
     }
     autoScanBusy = false;
     prevThumb = null;
+    stableSharpSince = 0;
     if (state.stream) {
       state.stream.getTracks().forEach((t) => t.stop());
       state.stream = null;
@@ -1799,7 +1801,7 @@
     const vw = video.videoWidth || 0;
     const vh = video.videoHeight || 0;
     if (!vw || !vh) return { sharp: 0, motion: 999 };
-    ctx.drawImage(video, Math.floor(vw * 0.03), Math.floor(vh * 0.24), Math.floor(vw * 0.94), Math.floor(vh * 0.48), 0, 0, w, h);
+    ctx.drawImage(video, Math.floor(vw * 0.03), Math.floor(vh * 0.08), Math.floor(vw * 0.94), Math.floor(vh * 0.84), 0, 0, w, h);
     const d = ctx.getImageData(0, 0, w, h).data;
     const gray = new Uint8Array(w * h);
     for (let i = 0, p = 0; i < d.length; i += 4, p++) {
@@ -1843,9 +1845,11 @@
       if (el.scannerStatus.textContent !== msg) el.scannerStatus.textContent = msg;
     };
     if (!isStable || !isSharp) {
+      stableSharpSince = 0;
       setLiveMsg(SCAN_IDLE_MSG);
       return;
     }
+    if (!stableSharpSince) stableSharpSince = Date.now();
 
     autoScanBusy = true;
     try {
@@ -1885,7 +1889,10 @@
         /[A-Z]{3}[UJZ]\d{4,7}/.test(upperCompact) ||
         /[A-Z]{4}\d{4,7}/.test(upperCompact);
 
-      if (!looksLikeCntr) {
+      // 세로로 쌓인 번호는 로컬 OCR이 놓치기 쉬우므로, 선명·안정 상태가 1.1초 이상 지속되면 AI로 바로 전송!
+      const stableFallbackReady = hasAi && stableSharpSince > 0 && nowMs - stableSharpSince >= 1100;
+
+      if (!looksLikeCntr && !stableFallbackReady) {
         setLiveMsg(SCAN_IDLE_MSG);
         return;
       }
@@ -1893,23 +1900,24 @@
       // 2단계: 포착 순간 그 1장을 즉시 고정(QR 스캐너 방식) — 이후 폰 내려도 백그라운드에서 AI 인식 완료!
       if (hasAi && nowMs - lastLiveAiAt >= 2500) {
         lastLiveAiAt = nowMs;
+        stableSharpSince = 0;
         if (el.guideFrame) el.guideFrame.classList.add("is-hit");
         if (el.scanDots) el.scanDots.classList.add("is-hit");
         try { navigator.vibrate?.(50); } catch (_) {}
 
-        // 움직이기 전에 현재 선명한 프레임을 캔버스에 즉시 캡처
+        // 움직이기 전에 현재 선명한 프레임을 캔버스에 즉시 캡처 (세로 번호 위아래가 잘리지 않게 높이 84% 확보)
         const snapCv = document.createElement("canvas");
         const vw = el.liveVideo.videoWidth || 0;
         const vh = el.liveVideo.videoHeight || 0;
         snapCv.width = Math.max(320, Math.floor(vw * 0.94));
-        snapCv.height = Math.max(200, Math.floor(vh * 0.48));
+        snapCv.height = Math.max(320, Math.floor(vh * 0.84));
         if (vw > 0 && vh > 0) {
           snapCv.getContext("2d").drawImage(
             el.liveVideo,
             Math.floor(vw * 0.03),
-            Math.floor(vh * 0.24),
+            Math.floor(vh * 0.08),
             Math.floor(vw * 0.94),
-            Math.floor(vh * 0.48),
+            Math.floor(vh * 0.84),
             0, 0, snapCv.width, snapCv.height
           );
         }
@@ -2227,13 +2235,13 @@
     const sh = source.videoHeight || source.naturalHeight || source.height;
     if (!sw || !sh) return null;
 
-    // Wider vertical crop so cover-scaled preview never clips the number
+    // Wide vertical crop (84% height) so vertical/stacked container numbers never get clipped
     let sx = 0, sy = 0, cw = sw, ch = sh;
     if (cropMode === "guide") {
-      sx = Math.floor(sw * 0.04);
-      sy = Math.floor(sh * 0.22);
-      cw = Math.floor(sw * 0.92);
-      ch = Math.floor(sh * 0.56);
+      sx = Math.floor(sw * 0.03);
+      sy = Math.floor(sh * 0.08);
+      cw = Math.floor(sw * 0.94);
+      ch = Math.floor(sh * 0.84);
     }
 
     const targetW = Math.min(1600, Math.max(720, cw));
@@ -2323,14 +2331,14 @@
 
     let sx = 0, sy = 0, cw = sw, ch = sh;
     if (cropMode === "guide") {
-      sx = Math.floor(sw * 0.04);
-      sy = Math.floor(sh * 0.22);
-      cw = Math.floor(sw * 0.92);
-      ch = Math.floor(sh * 0.56);
+      sx = Math.floor(sw * 0.03);
+      sy = Math.floor(sh * 0.08);
+      cw = Math.floor(sw * 0.94);
+      ch = Math.floor(sh * 0.84);
     }
 
-    const maxSide = cropMode === "guide" ? 512 : 768;
-    const quality = cropMode === "guide" ? 0.65 : 0.70;
+    const maxSide = cropMode === "guide" ? 768 : 1024;
+    const quality = cropMode === "guide" ? 0.78 : 0.80;
     const scale = Math.min(1, maxSide / Math.max(cw, ch));
     const cv = document.createElement("canvas");
     cv.width = Math.max(320, Math.round(cw * scale));
