@@ -645,6 +645,63 @@
     return out;
   }
 
+  // 오늘 이후(미래) 현황 중 이미 완료된 선작업 건 집계
+  function computeFuturePreworkGroups() {
+    if (!Array.isArray(state.rows) || state.rows.length === 0) return [];
+    const cur = getKstTodayYmdParts();
+    const byDate = new Map();
+    for (const r of state.rows) {
+      if (!r || !r[0]) continue;
+      if (!isDone(r[0], r)) continue;
+      const src = String(r[4] || "");
+      const sm = src.match(/현황(\d{1,2})\.(\d{1,2})/);
+      if (!sm) continue;
+      const mm = Number(sm[1]);
+      const dd = Number(sm[2]);
+      const ymd = mmddToYmdNum(mm, dd, cur);
+      if (ymd <= cur.ymd) continue;
+      const dateLabel = `${String(mm).padStart(2, "0")}/${String(dd).padStart(2, "0")}`;
+      const bucket = normalizeRemainBucket(r[7]);
+      const typeLabel = is40ftRow(r) ? `40' ${bucket}` : bucket;
+      const entry = byDate.get(ymd) || { ymd, dateLabel, total: 0, counts: new Map() };
+      entry.total += 1;
+      entry.counts.set(typeLabel, (entry.counts.get(typeLabel) || 0) + 1);
+      byDate.set(ymd, entry);
+    }
+    const sortedDates = Array.from(byDate.values()).sort((a, b) => a.ymd - b.ymd);
+    const sortRank = (label) => {
+      const bare = label.replace(/^40'\s+/, "");
+      const i = BUCKET_ORDER.indexOf(bare);
+      const is40 = label.startsWith("40' ") ? 100 : 0;
+      return is40 + (i >= 0 ? i : 50);
+    };
+    return sortedDates.map((d) => ({
+      ymd: d.ymd,
+      dateLabel: d.dateLabel,
+      total: d.total,
+      items: Array.from(d.counts.entries())
+        .sort((a, b) => sortRank(a[0]) - sortRank(b[0]) || a[0].localeCompare(b[0]))
+        .map(([label, count]) => ({ label, count })),
+    }));
+  }
+
+  function renderPreworkSectionHtml() {
+    const groups = computeFuturePreworkGroups();
+    if (groups.length === 0) return "";
+    const rowsHtml = groups.map((g) => {
+      const detail = g.items.map((it) => `${escapeHtml(it.label)} <strong>${it.count}개</strong>`).join(" · ");
+      return `<div class="remain-prework-row">` +
+        `<span class="remain-prework-date">${escapeHtml(g.dateLabel)} 선작업</span>` +
+        `<span class="remain-prework-sep">·</span>` +
+        `<span class="remain-prework-items">${detail}</span>` +
+      `</div>`;
+    }).join("");
+    return `<div class="remain-prework-section">` +
+      `<div class="remain-sec-title">📦 선작업 완료</div>` +
+      rowsHtml +
+    `</div>`;
+  }
+
   function loadRemainDaysCache() {
     try {
       const raw = localStorage.getItem(STORAGE_REMAIN_DAYS);
@@ -978,7 +1035,8 @@
         : "";
       bodyHtml = totalHtml + perDayHtml + sec20 + sec40;
     }
-    el.remainModalBody.innerHTML = tabsHtml + bodyHtml + errNote;
+    const preworkHtml = renderPreworkSectionHtml();
+    el.remainModalBody.innerHTML = tabsHtml + bodyHtml + preworkHtml + errNote;
   }
 
   function openRemainModal() {
@@ -1004,6 +1062,15 @@
     stats.items20.forEach((it) => lines.push(`${it.label} - ${it.remain}개`));
     stats.items40.forEach((it) => lines.push(`40' ${it.label} - ${it.remain}개`));
     if (stats.totRemain === 0) lines.push("전량 완료!");
+    const prework = computeFuturePreworkGroups();
+    if (prework.length > 0) {
+      lines.push("---");
+      lines.push("[선작업 완료]");
+      prework.forEach((g) => {
+        const detail = g.items.map((it) => `${it.label} - ${it.count}개`).join(", ");
+        lines.push(`${g.dateLabel} 선작업 · ${detail}`);
+      });
+    }
     return lines.join("\n");
   }
 
@@ -1319,7 +1386,7 @@
     const todoCnt = state.rows.reduce((acc, r) => acc + (isDone(r[0], r) ? 0 : 1), 0);
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "컨테이너_작업DB")}</strong> · ${escapeHtml(c.sheet1_updated_at)}</span>` +
-      `<span class="meta-item">토탈 <strong>${uniqueCount()}</strong>건 · 완료 <strong>${doneCnt}</strong> · 미작업 <strong>${todoCnt}</strong> · v59</span>`;
+      `<span class="meta-item">토탈 <strong>${uniqueCount()}</strong>건 · 완료 <strong>${doneCnt}</strong> · 미작업 <strong>${todoCnt}</strong> · v61</span>`;
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = "당일&긴급";
     const doneChip = el.filterChips.querySelector('[data-filter="done"]');
@@ -3063,6 +3130,135 @@
       syncWorkStatusOnly();
     }
   }, 30000);
+  // Pull-to-refresh (iOS/Android app-like full refresh)
+  function setupPullToRefresh() {
+    const THRESHOLD = 78;
+    const MAX_PULL = 116;
+    const indicator = document.createElement("div");
+    indicator.className = "ptr-indicator";
+    indicator.setAttribute("aria-live", "polite");
+    indicator.innerHTML = `<span class="ptr-icon">↓</span><span class="ptr-text">아래로 당겨서 새로고침</span>`;
+    document.body.appendChild(indicator);
+    const iconEl = indicator.querySelector(".ptr-icon");
+    const textEl = indicator.querySelector(".ptr-text");
+
+    let startY = 0;
+    let pulling = false;
+    let pulled = 0;
+    let armed = false;
+    let refreshing = false;
+
+    const hasOpenModal = () => Boolean(document.querySelector(".open[role='dialog'], .modal-backdrop.open, #scannerModal.open, #remainModal.open"));
+    const atTop = () => (window.scrollY || document.documentElement.scrollTop || 0) <= 2;
+
+    const setIndicator = (px, text, stateCls) => {
+      indicator.classList.remove("is-armed", "is-loading", "is-done");
+      if (stateCls) indicator.classList.add(stateCls);
+      if (textEl && text !== undefined) textEl.textContent = text;
+      const y = Math.min(MAX_PULL, Math.max(0, px)) - 64;
+      indicator.style.transform = `translate(-50%, ${y}px)`;
+      indicator.style.opacity = px > 4 || stateCls === "is-loading" || stateCls === "is-done" ? "1" : "0";
+      if (iconEl && stateCls === "is-loading") {
+        iconEl.innerHTML = `<span class="ptr-spin"></span>`;
+      } else if (iconEl && stateCls === "is-done") {
+        iconEl.textContent = "✓";
+      } else if (iconEl) {
+        iconEl.textContent = px >= THRESHOLD ? "↑" : "↓";
+      }
+    };
+
+    const resetIndicator = (delayMs = 0) => {
+      setTimeout(() => {
+        indicator.style.transition = "transform 180ms ease-out, opacity 180ms ease-out";
+        setIndicator(0, "아래로 당겨서 새로고침", "");
+        refreshing = false;
+      }, delayMs);
+    };
+
+    async function runFullRefresh() {
+      if (refreshing || state.busy) {
+        resetIndicator(0);
+        return;
+      }
+      refreshing = true;
+      indicator.style.transition = "transform 160ms ease-out, opacity 160ms ease-out";
+      setIndicator(THRESHOLD + 6, "전체 새로고침 중...", "is-loading");
+      try {
+        // 1) Check service worker update (latest app version)
+        if ("serviceWorker" in navigator) {
+          navigator.serviceWorker.getRegistration().then((reg) => {
+            if (reg) reg.update().catch(() => {});
+          }).catch(() => {});
+        }
+        // 2) Force-refresh DB + work status + recent/today search sync
+        await refreshAll();
+        // 3) Force-refresh remain_days cache in background/parallel
+        if (typeof fetchRemainDays === "function") {
+          await fetchRemainDays(true, true).catch(() => {});
+        }
+        setIndicator(THRESHOLD + 6, "새로고침 완료", "is-done");
+        resetIndicator(550);
+      } catch (_) {
+        setIndicator(THRESHOLD + 6, "새로고침 실패", "");
+        resetIndicator(700);
+      }
+    }
+
+    document.addEventListener("touchstart", (e) => {
+      if (refreshing || state.busy || hasOpenModal() || !atTop()) {
+        pulling = false;
+        return;
+      }
+      if (!e.touches || e.touches.length !== 1) return;
+      startY = e.touches[0].clientY;
+      pulled = 0;
+      armed = false;
+      pulling = true;
+      indicator.style.transition = "none";
+    }, { passive: true });
+
+    document.addEventListener("touchmove", (e) => {
+      if (!pulling || refreshing) return;
+      if (!e.touches || e.touches.length !== 1) return;
+      const dy = e.touches[0].clientY - startY;
+      if (dy <= 0 || !atTop()) {
+        pulled = 0;
+        setIndicator(0, "아래로 당겨서 새로고침", "");
+        return;
+      }
+      // Smooth rubber-band damping
+      pulled = Math.min(MAX_PULL, dy * 0.55);
+      if (pulled >= THRESHOLD) {
+        if (!armed) {
+          armed = true;
+          try { navigator.vibrate?.(15); } catch (_) {}
+        }
+        setIndicator(pulled, "놓으면 전체 새로고침", "is-armed");
+      } else {
+        armed = false;
+        setIndicator(pulled, "아래로 당겨서 새로고침", "");
+      }
+    }, { passive: true });
+
+    const finishPull = () => {
+      if (!pulling) return;
+      pulling = false;
+      if (pulled >= THRESHOLD && !refreshing && !state.busy) {
+        runFullRefresh();
+      } else {
+        indicator.style.transition = "transform 160ms ease-out, opacity 160ms ease-out";
+        setIndicator(0, "아래로 당겨서 새로고침", "");
+      }
+      pulled = 0;
+      armed = false;
+    };
+
+    document.addEventListener("touchend", finishPull, { passive: true });
+    document.addEventListener("touchcancel", finishPull, { passive: true });
+  }
+
+  setupPullToRefresh();
+
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("./sw.js").catch(() => {});
   }

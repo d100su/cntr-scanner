@@ -1251,3 +1251,68 @@ body {
 .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
 .hidden-input { display: none; }
+
+/* Pull-to-refresh indicator */
+body { overscroll-behavior-y: contain; }
+.ptr-indicator {
+  position: fixed;
+  top: calc(10px + env(safe-area-inset-top));
+  left: 50%;
+  transform: translate(-50%, -64px);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 15px;
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.14);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 160;
+  white-space: nowrap;
+}
+.ptr-indicator.is-armed { color: var(--accent); }
+.ptr-indicator.is-done { background: var(--green-bg); color: var(--green-fg); }
+.ptr-icon { display: inline-flex; align-items: center; justify-content: center; width: 15px; font-weight: 800; }
+.ptr-spin {
+  width: 13px;
+  height: 13px;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: ptrSpin 0.65s linear infinite;
+}
+@keyframes ptrSpin { to { transform: rotate(360deg); } }
+
+/* Pre-work (future date completed) summary inside remain modal */
+.remain-prework-section {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--line, rgba(120, 120, 128, 0.28));
+}
+.remain-prework-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 12px;
+  margin-top: 6px;
+  border-radius: 10px;
+  background: var(--blue-bg);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.remain-prework-date {
+  font-weight: 700;
+  color: var(--blue-fg);
+}
+.remain-prework-sep {
+  opacity: 0.45;
+}
+.remain-prework-items strong {
+  color: var(--blue-fg);
+}
