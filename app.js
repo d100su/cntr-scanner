@@ -1412,7 +1412,7 @@
     const todoCnt = state.rows.reduce((acc, r) => acc + (isDone(r[0], r) ? 0 : 1), 0);
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "컨테이너_작업DB")}</strong> · ${escapeHtml(c.sheet1_updated_at)}</span>` +
-      `<span class="meta-item">토탈 <strong>${uniqueCount()}</strong>건 · 완료 <strong>${doneCnt}</strong> · 미작업 <strong>${todoCnt}</strong> · v63</span>`;
+      `<span class="meta-item">토탈 <strong>${uniqueCount()}</strong>건 · 완료 <strong>${doneCnt}</strong> · 미작업 <strong>${todoCnt}</strong> · v64</span>`;
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = "당일&긴급";
     const doneChip = el.filterChips.querySelector('[data-filter="done"]');
@@ -1565,6 +1565,8 @@
       if (f === "today") {
         const isMatchDate = shipDate === today || urgentSet.has(shipDate);
         if (!isMatchDate) continue;
+        // 풀리스트(센터 피벗(新))에 없는 과거 현황 건은 이미 싣고 나간 것이므로 당일&긴급에서 제외
+        if (isPastRowBySource(r[4]) && state.pivotMissing && state.pivotMissing[cntr]) continue;
         // 풀리스트(센터 피벗(新))에서 가져올 때는 컨테이너 왼쪽 셀에 X 표시된 것만 포함
         if (Number(r[6]) !== 1 && hasPivotXCol && String(r[9] || "").toUpperCase() !== "X") continue;
       }
