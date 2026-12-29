@@ -411,12 +411,50 @@ body {
   gap: 6px;
 }
 .remain-day-chip {
+  appearance: none;
+  border: 0;
+  font: inherit;
   font-size: 11px;
   font-weight: 600;
   padding: 4px 8px;
   border-radius: 999px;
   background: var(--fill);
   color: var(--text);
+  cursor: pointer;
+  transition: transform 120ms ease-out;
+}
+.remain-day-chip:active { transform: scale(0.96); }
+.remain-day-chip.is-active {
+  background: var(--key);
+  color: var(--on-key);
+  opacity: 1;
+}
+.remain-day-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: var(--fill);
+  border-radius: 12px;
+  padding: 10px;
+}
+.remain-day-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--text);
+  padding: 0 2px 2px;
+}
+.remain-day-drawer-close {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--quiet);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
 }
 .remain-day-chip.is-zero {
   opacity: 0.55;
