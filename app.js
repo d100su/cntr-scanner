@@ -1386,7 +1386,7 @@
     const todoCnt = state.rows.reduce((acc, r) => acc + (isDone(r[0], r) ? 0 : 1), 0);
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "컨테이너_작업DB")}</strong> · ${escapeHtml(c.sheet1_updated_at)}</span>` +
-      `<span class="meta-item">토탈 <strong>${uniqueCount()}</strong>건 · 완료 <strong>${doneCnt}</strong> · 미작업 <strong>${todoCnt}</strong> · v61</span>`;
+      `<span class="meta-item">토탈 <strong>${uniqueCount()}</strong>건 · 완료 <strong>${doneCnt}</strong> · 미작업 <strong>${todoCnt}</strong> · v62</span>`;
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = "당일&긴급";
     const doneChip = el.filterChips.querySelector('[data-filter="done"]');
@@ -3190,12 +3190,12 @@
             if (reg) reg.update().catch(() => {});
           }).catch(() => {});
         }
-        // 2) Force-refresh DB + work status + recent/today search sync
-        await refreshAll();
-        // 3) Force-refresh remain_days cache in background/parallel
+        // 2) Run DB refresh + remain_days refresh in parallel for speed
+        const tasks = [refreshAll()];
         if (typeof fetchRemainDays === "function") {
-          await fetchRemainDays(true, true).catch(() => {});
+          tasks.push(fetchRemainDays(true, true).catch(() => {}));
         }
+        await Promise.all(tasks);
         setIndicator(THRESHOLD + 6, "새로고침 완료", "is-done");
         resetIndicator(550);
       } catch (_) {
