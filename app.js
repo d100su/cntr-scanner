@@ -12,6 +12,7 @@
   const STORAGE_WORK = "cntr_pwa_work_status_v1";
   const STORAGE_WORK_META = "cntr_pwa_work_meta_v1";
   const STORAGE_PAST_DONE = "cntr_pwa_past_done_v1";
+  const STORAGE_PIVOT_MISSING = "cntr_pwa_pivot_missing_v1";
   const STORAGE_QUARTER = "cntr_pwa_last_quarter_v1";
   const STORAGE_DAY = "cntr_pwa_last_day_v1";
   const STORAGE_CAM_ID = "cntr_pwa_preferred_cam_id_v1";
@@ -36,6 +37,7 @@
     workStatus: {},
     workMeta: {},
     pastDone: {},
+    pivotMissing: {},
     filter: "all",
     workTypeFilter: "",
     query: "",
@@ -286,6 +288,8 @@
       if (wm && typeof wm === "object") state.workMeta = wm;
       const pd = JSON.parse(localStorage.getItem(STORAGE_PAST_DONE) || "null");
       if (pd && typeof pd === "object") state.pastDone = pd;
+      const pm = JSON.parse(localStorage.getItem(STORAGE_PIVOT_MISSING) || "null");
+      if (pm && typeof pm === "object") state.pivotMissing = pm;
     } catch (_) {}
     if (el.scriptUrlInput) el.scriptUrlInput.value = state.cfg.apps_script_url || DEFAULT_APPS_SCRIPT_URL;
     el.sheet1Input.value = state.cfg.sheet1_url || DEFAULT_SHEET1_URL;
@@ -419,6 +423,28 @@
     state.pastDone = next;
     try { localStorage.setItem(STORAGE_PAST_DONE, nextKey); } catch (_) {}
     return prevKey !== nextKey;
+  }
+
+  function applyPivotMissingList(arr) {
+    if (!Array.isArray(arr)) return false;
+    const next = {};
+    arr.forEach((c) => {
+      const k = String(c || "").trim().toUpperCase();
+      if (k) next[k] = true;
+    });
+    const prevKey = JSON.stringify(state.pivotMissing || {});
+    const nextKey = JSON.stringify(next);
+    state.pivotMissing = next;
+    try { localStorage.setItem(STORAGE_PIVOT_MISSING, nextKey); } catch (_) {}
+    return prevKey !== nextKey;
+  }
+
+  function isPastRowBySource(source) {
+    const sm = String(source || "").match(/현황(\d{1,2})\.(\d{1,2})/);
+    if (!sm) return false;
+    const cur = getKstTodayYmdParts();
+    const ymd = mmddToYmdNum(Number(sm[1]), Number(sm[2]), cur);
+    return ymd > 0 && ymd < cur.ymd;
   }
 
   function isDone(cntr, rowSnapshot) {
@@ -1386,7 +1412,7 @@
     const todoCnt = state.rows.reduce((acc, r) => acc + (isDone(r[0], r) ? 0 : 1), 0);
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "컨테이너_작업DB")}</strong> · ${escapeHtml(c.sheet1_updated_at)}</span>` +
-      `<span class="meta-item">토탈 <strong>${uniqueCount()}</strong>건 · 완료 <strong>${doneCnt}</strong> · 미작업 <strong>${todoCnt}</strong> · v62</span>`;
+      `<span class="meta-item">토탈 <strong>${uniqueCount()}</strong>건 · 완료 <strong>${doneCnt}</strong> · 미작업 <strong>${todoCnt}</strong> · v63</span>`;
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = "당일&긴급";
     const doneChip = el.filterChips.querySelector('[data-filter="done"]');
@@ -1422,7 +1448,9 @@
       const srcHtml = srcShort.includes("/")
         ? srcShort.split("/").map((p) => escapeHtml(p.trim())).join("<br>")
         : escapeHtml(srcShort);
-      const plain = `${cntr} | ${line || "(공란)"} | ${isToday ? "🟡 " : isUrgent ? "🔴 " : ""}${shipDate || "-"} | ${yard || "-"} | ${workType || "-"} | ${done ? "완" : "미작업"} | ${srcShort}`;
+      const isPivotMissing = Boolean(state.pivotMissing && state.pivotMissing[cntr]) && isPastRowBySource(cleanSrc);
+      const missBadgeHtml = isPivotMissing ? `<span class="pivot-miss-badge">풀리스트 없음</span>` : "";
+      const plain = `${cntr}${isPivotMissing ? " [풀리스트 없음]" : ""} | ${line || "(공란)"} | ${isToday ? "🟡 " : isUrgent ? "🔴 " : ""}${shipDate || "-"} | ${yard || "-"} | ${workType || "-"} | ${done ? "완" : "미작업"} | ${srcShort}`;
       const delCell = showDelete
         ? `<td><button class="row-del-btn" type="button" data-del="${escapeHtml(cntr)}" aria-label="${escapeHtml(cntr)} 삭제">×</button></td>`
         : "";
@@ -1430,6 +1458,7 @@
         `<tr class="${done ? "is-done" : ""}">` +
           `<td class="cell-cntr" data-copy="${escapeHtml(plain)}" data-cntr="${escapeHtml(cntr)}">` +
             `<span class="cntr-code">${escapeHtml(cntr)}</span>` +
+            missBadgeHtml +
             `<span class="src-sub">${srcHtml}</span>` +
           `</td>` +
           `<td><span class="line-tag">${escapeHtml(line || "-")}</span></td>` +
@@ -1619,6 +1648,9 @@
         }
         if (Array.isArray(data.past_done)) {
           applyPastDoneList(data.past_done);
+        }
+        if (Array.isArray(data.pivot_missing)) {
+          applyPivotMissingList(data.pivot_missing);
         }
         saveLocal();
         renderMeta();
@@ -2589,6 +2621,9 @@
         }
 
         if (Array.isArray(data.past_done) && applyPastDoneList(data.past_done)) {
+          workChanged = true;
+        }
+        if (Array.isArray(data.pivot_missing) && applyPivotMissingList(data.pivot_missing)) {
           workChanged = true;
         }
         if (changed > 0 || workChanged) {

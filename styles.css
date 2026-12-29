@@ -825,6 +825,26 @@ body {
   letter-spacing: -0.02em;
   line-height: 1.25;
 }
+.pivot-miss-badge {
+  display: inline-block;
+  margin-top: 2px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.35;
+  background: var(--bg-soft, #e5e7eb);
+  color: var(--quiet, #4b5563);
+  border: 1px solid var(--line, #d1d5db);
+  white-space: nowrap;
+}
+@media (prefers-color-scheme: dark) {
+  .pivot-miss-badge {
+    background: #334155;
+    color: #cbd5e1;
+    border-color: #475569;
+  }
+}
 .src-sub {
   display: -webkit-box;
   -webkit-line-clamp: 2;
