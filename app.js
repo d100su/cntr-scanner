@@ -601,13 +601,57 @@
     expandedDayIdx: -1, // 전체 탭 날짜별 칩 아코디언 (-1 = 닫힘)
   };
 
+  function getKstTodayYmdParts() {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Seoul",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(new Date());
+    const map = {};
+    for (const p of parts) map[p.type] = p.value;
+    const y = Number(map.year);
+    const m = Number(map.month);
+    const d = Number(map.day);
+    return { y, m, d, ymd: y * 10000 + m * 100 + d };
+  }
+
+  function mmddToYmdNum(mm, dd, cur) {
+    let y = cur.y;
+    if (cur.m === 12 && mm <= 2) y = cur.y + 1;
+    else if (cur.m <= 2 && mm >= 11) y = cur.y - 1;
+    return y * 10000 + mm * 100 + dd;
+  }
+
+  // Sheets가 "12.30"을 숫자 12.3으로 잘라 미래 물량이 섞이는 현상 방지 (출처 "현황MM.dd" 기준 미래 제외)
+  function filterFutureRemainDays(days) {
+    if (!Array.isArray(days)) return [];
+    const cur = getKstTodayYmdParts();
+    const isFutureRow = (r) => {
+      const src = String((r && r[4]) || "");
+      const sm = src.match(/현황(\d{1,2})\.(\d{1,2})/);
+      if (!sm) return false;
+      return mmddToYmdNum(Number(sm[1]), Number(sm[2]), cur) > cur.ymd;
+    };
+    const out = [];
+    for (const d of days) {
+      if (!d) continue;
+      const rows = (Array.isArray(d.rows) ? d.rows : []).filter((r) => !isFutureRow(r));
+      const blankRows = (Array.isArray(d.blank_rows) ? d.blank_rows : []).filter((r) => !isFutureRow(r));
+      const origTotal = (Array.isArray(d.rows) ? d.rows.length : 0) + (Array.isArray(d.blank_rows) ? d.blank_rows.length : 0);
+      if (origTotal > 0 && rows.length === 0 && blankRows.length === 0) continue;
+      out.push(Object.assign({}, d, { rows, blank_rows: blankRows }));
+    }
+    return out;
+  }
+
   function loadRemainDaysCache() {
     try {
       const raw = localStorage.getItem(STORAGE_REMAIN_DAYS);
       if (!raw) return;
       const parsed = JSON.parse(raw);
       if (parsed && Array.isArray(parsed.days) && parsed.days.length > 0) {
-        remainState.days = parsed.days;
+        remainState.days = filterFutureRemainDays(parsed.days);
         if (typeof parsed.updatedAt === "string") remainState.updatedAt = parsed.updatedAt;
       }
     } catch (_) {}
@@ -663,11 +707,12 @@
       if (!data || !data.ok || !Array.isArray(data.days)) {
         throw new Error("Code.gs 업데이트 필요");
       }
-      remainState.days = data.days;
+      const filteredDays = filterFutureRemainDays(data.days);
+      remainState.days = filteredDays;
       renderWorkSummary();
       remainState.updatedAt = String(data.updated_at || "");
       remainState.error = "";
-      saveRemainDaysCache(data.days, remainState.updatedAt);
+      saveRemainDaysCache(filteredDays, remainState.updatedAt);
       if (remainState.activeIdx >= remainState.days.length) remainState.activeIdx = -1;
       if (force) {
         showToast(syncMsg || "DB 최신 상태로 갱신했어요");
@@ -1274,7 +1319,7 @@
     const todoCnt = state.rows.reduce((acc, r) => acc + (isDone(r[0], r) ? 0 : 1), 0);
     el.metaRow.innerHTML =
       `<span class="meta-item"><strong>${escapeHtml(c.sheet1_label || "컨테이너_작업DB")}</strong> · ${escapeHtml(c.sheet1_updated_at)}</span>` +
-      `<span class="meta-item">토탈 <strong>${uniqueCount()}</strong>건 · 완료 <strong>${doneCnt}</strong> · 미작업 <strong>${todoCnt}</strong> · v57</span>`;
+      `<span class="meta-item">토탈 <strong>${uniqueCount()}</strong>건 · 완료 <strong>${doneCnt}</strong> · 미작업 <strong>${todoCnt}</strong> · v58</span>`;
     const todayChip = el.filterChips.querySelector('[data-filter="today"]');
     if (todayChip) todayChip.textContent = "당일&긴급";
     const doneChip = el.filterChips.querySelector('[data-filter="done"]');
