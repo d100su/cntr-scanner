@@ -1,9 +1,9 @@
-const CACHE_NAME = "cntr-scanner-v66";
+const CACHE_NAME = "cntr-scanner-v66-1";
 const APP_SHELL = [
   "./",
   "./index.html",
   "./styles.css?v=63",
-  "./app.js?v=66",
+  "./app.js?v=66-1",
   "./manifest.json",
   "./icon-192.png",
   "./icon-512.png"
