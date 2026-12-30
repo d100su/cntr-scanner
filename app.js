@@ -759,58 +759,86 @@
       remainState.error = "";
       renderRemainModalContent();
     }
-    const timeoutMs = force ? 45000 : 12000;
+    const timeoutMs = force ? 30000 : 12000;
     const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
     const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
     try {
       const sep = scriptUrl.includes("?") ? "&" : "?";
       let syncMsg = "";
+      let data = null;
+      let usedCombined = false;
       if (force) {
-        const sRes = await fetch(`${scriptUrl}${sep}mode=sync_db&force=1&_=${Date.now()}`, {
+        const sRes = await fetch(`${scriptUrl}${sep}mode=sync_db&force=1&with_remain=1&_=${Date.now()}`, {
           cache: "no-store",
           signal: ctrl ? ctrl.signal : undefined,
         });
         if (!sRes.ok) throw new Error(`HTTP ${sRes.status}`);
         const sData = await sRes.json();
+        if (sData && sData.ok === false) {
+          throw new Error(sData.error || "서버 동기화 오류");
+        }
         if (sData && sData.ok) {
-          const parts = [];
-          if (sData.inserted > 0) parts.push(`+${sData.inserted}`);
-          if (sData.updated > 0) parts.push(`갱신 ${sData.updated}`);
-          if (sData.removed_cancel > 0) parts.push(`취소삭제 ${sData.removed_cancel}`);
-          syncMsg = parts.length > 0 ? `DB 갱신 완료 (${parts.join(" · ")})` : "DB 이미 최신 상태예요";
+          if (sData.busy) {
+            syncMsg = "방금 자동 갱신 중 · 최신 DB 먼저 표시해요";
+          } else if (sData.skipped) {
+            syncMsg = "변경 없음 · 최신 상태예요";
+          } else {
+            const parts = [];
+            if (sData.inserted > 0) parts.push(`+${sData.inserted}`);
+            if (sData.updated > 0) parts.push(`갱신 ${sData.updated}`);
+            if (sData.ship_date_updated > 0) parts.push(`선적일 ${sData.ship_date_updated}`);
+            if (sData.removed_cancel > 0) parts.push(`취소삭제 ${sData.removed_cancel}`);
+            syncMsg = parts.length > 0 ? `DB 갱신 완료 (${parts.join(" · ")})` : "DB 이미 최신 상태예요";
+          }
+          // db-v59: sync_db 응답에 days·work_status·pivot_missing이 함께 오면 추가 왕복 생략!
+          if (Array.isArray(sData.days)) {
+            data = sData;
+            usedCombined = true;
+            if (sData.work_status && typeof sData.work_status === "object") {
+              state.workStatus = sData.work_status;
+            }
+            if (Array.isArray(sData.pivot_missing)) {
+              const pm = {};
+              sData.pivot_missing.forEach((id) => { if (id) pm[String(id).toUpperCase()] = true; });
+              state.pivotMissing = pm;
+            }
+          }
         }
       }
-      const forceParam = force ? "&force=1" : "";
-      const res = await fetch(`${scriptUrl}${sep}mode=remain_days${forceParam}&_=${Date.now()}`, {
-        cache: "no-store",
-        signal: ctrl ? ctrl.signal : undefined,
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
+      if (!data) {
+        const forceParam = force ? "&force=1" : "";
+        const res = await fetch(`${scriptUrl}${sep}mode=remain_days${forceParam}&_=${Date.now()}`, {
+          cache: "no-store",
+          signal: ctrl ? ctrl.signal : undefined,
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        data = await res.json();
+      }
       if (!data || !data.ok || !Array.isArray(data.days)) {
         throw new Error("Code.gs 업데이트 필요");
       }
       const filteredDays = filterFutureRemainDays(data.days);
       remainState.days = filteredDays;
       renderWorkSummary();
-      remainState.updatedAt = String(data.updated_at || "");
+      remainState.updatedAt = String(data.updated_at || data.synced_at || "");
       remainState.error = "";
       saveRemainDaysCache(filteredDays, remainState.updatedAt);
       if (remainState.activeIdx >= remainState.days.length) remainState.activeIdx = -1;
       if (force) {
         showToast(syncMsg || "DB 최신 상태로 갱신했어요");
-        if (typeof refreshAll === "function") {
+        if (!usedCombined && typeof refreshAll === "function") {
           setTimeout(() => { refreshAll(); }, 150);
         }
       }
     } catch (err) {
       const isTimeout = err && err.name === "AbortError";
+      const reason = isTimeout
+        ? `응답 지연 (${Math.round(timeoutMs / 1000)}초 초과)`
+        : (err && err.message ? err.message : "조회 실패");
       if (!silent || !remainState.days) {
-        remainState.error = isTimeout
-          ? `응답 지연 (${Math.round(timeoutMs / 1000)}초 초과)`
-          : (err && err.message ? err.message : "조회 실패");
+        remainState.error = reason;
       }
-      if (force) showToast("DB 갱신 실패 · 잠시 후 다시 눌러 주세요");
+      if (force) showToast(`DB 갱신 실패 · ${reason}`);
     } finally {
       if (timer) clearTimeout(timer);
       remainState.inFlight = false;
